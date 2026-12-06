@@ -1,13 +1,13 @@
 # Backup, upgrade, rollback and uninstall
 
-For a normal v1.0.0 upgrade, follow the
+For a normal v1.1.0 upgrade, follow the
 [installation guide's upgrade steps](installation.md#upgrade-an-existing-installation).
 The commands below are for backup, rollback, uninstall and expert recovery. A
 deployment with a different service identity requires
 [controlled migration](rename-migration.md) first.
 
-Upgrade and recovery checks are in the [Pi test record](physical-evidence.md).
-The stable v1.0.0 tag has not itself been smoke-tested on the Pi at publication.
+The [Pi test record](physical-evidence.md) covers earlier builds. Pi smoke testing
+and upgrade and rollback checks for v1.1.0 are recorded in [release status](release-status.md).
 Never upgrade during a cook.
 All operations use a deployment lock and fixed production roots. The home-directory test installation
 is not modified. Old releases and backups are retained; there is no automatic garbage collection.
@@ -27,7 +27,7 @@ The selected application release must remain present for rollback; also retain i
 ## Upgrade
 
 The guided installer is the normal upgrade path. For an expert-controlled
-upgrade, obtain the v1.0.0 source as described in the installation guide and
+upgrade, obtain the v1.1.0 source as described in the installation guide and
 run this from that checkout:
 
 ```bash

@@ -37,6 +37,14 @@ through the clean-room protocol decoder. The production adapter, state machine, 
 supervisor and simulator are original project code. No additional external source or dependency
 was introduced for this work.
 
+For v1.1.0, Weber's iGrill 2 support article and manual confirmed the model's −30°C to 300°C
+measurement range. The existing physical capture has no below-zero sample. The published
+ESPHome and iGrill Remote implementations also decode probe values as unsigned and supply no
+captured below-zero values. The range correction preserves the observed unplugged response
+and leaves below-zero decoding unverified. Tests for the new guard use synthetic payloads.
+[Weber support](https://contact-emea.weber.com/hc/en-us/articles/4417735760403-What-are-the-differences-between-weber-connect-and-igrill-2) ·
+[Weber iGrill 2 manual, page 9](https://www.weber.com/on/demandware.static/-/Library-Sites-library-emea/default/dw323da46b/pdf/navigation/service/manuals/uk/igrill2-user-manual_en.pdf#page=9)
+
 ## Resilience provenance
 
 The resilience implementation contains no copied/adapted third-party code. Recovery, lifecycle,

@@ -22,17 +22,11 @@ def startup_configuration(
     filename = environment.get("PITBLU_CONFIG_FILE")
     if filename is not None and not Path(filename).is_file():
         raise ValueError("configured startup file is missing")
-    config = ConfigurationManager(
+    return ConfigurationManager(
         store,
         yaml_path=Path(filename) if filename else None,
         environ=environment,
     )
-    if environment.get("PITBLU_MANAGED") == "true":
-        if config.config.auth.mode != "token":
-            raise ValueError("managed service requires token authentication")
-        if not AdministratorTokens(store).status().configured:
-            raise ValueError("bootstrap an administrator token before starting the managed service")
-    return config
 
 
 def backup_database(source: Path, destination: Path) -> None:

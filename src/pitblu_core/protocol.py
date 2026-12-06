@@ -27,6 +27,10 @@ class ProtocolError(ValueError):
     """A characteristic payload does not match the understood protocol."""
 
 
+class TemperatureOutOfRangeError(ProtocolError):
+    """The V202 probe value is outside the verified measurement encoding."""
+
+
 class TemperatureUnit(IntEnum):
     """Values reported by the iGrill temperature-unit characteristic."""
 
@@ -47,12 +51,15 @@ def decode_temperature_unit(payload: bytes | bytearray) -> TemperatureUnit | Non
 
 
 def decode_probe_temperature_c(payload: bytes | bytearray) -> float | None:
-    """Decode the leading 16-bit raw Celsius probe value."""
+    """Decode a verified V202 Celsius measurement or the unplugged sentinel."""
     if len(payload) < 2:
         raise ProtocolError("probe payload must contain at least two bytes")
     raw = int.from_bytes(payload[:2], byteorder="little", signed=False)
     if raw == UNPLUGGED_PROBE:
         return None
+    # Negative temperatures are in the physical range, but their wire encoding is unverified.
+    if raw > 300:
+        raise TemperatureOutOfRangeError("probe temperature is outside the verified range")
     return float(raw)
 
 

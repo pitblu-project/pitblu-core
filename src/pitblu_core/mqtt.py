@@ -166,12 +166,14 @@ class MqttPublisher:
             available = self._service_payload(True, sequence=1)
             try:
                 async with events.subscribe() as queue:
+                    # Capture the snapshot before awaiting any broker write. Events
+                    # queued during replay belong after this snapshot.
+                    initial = events.retained_state()
                     await client.publish(
                         availability_topic, available, qos=self.settings.qos, retain=True
                     )
-                    for event in events.retained_state():
-                        if event.type is not EventType.SERVICE_AVAILABILITY:
-                            await self.publish_event(client, event)
+                    if await self._publish_retained(client, initial):
+                        return
                     while True:
                         try:
                             async with asyncio.timeout(self.settings.heartbeat):
@@ -184,15 +186,17 @@ class MqttPublisher:
                                 retain=True,
                             )
                         else:
-                            if (
+                            queue.task_done()
+                            if queue.discard_pending_after_overflow() or (
                                 event.type is EventType.SERVICE_AVAILABILITY
                                 and event.data.get("available") is False
                             ):
-                                for current in events.retained_state():
-                                    if current.type is not EventType.SERVICE_AVAILABILITY:
-                                        await self.publish_event(client, current)
-                                return
-                            await self.publish_event(client, event)
+                                # Capture after discarding, with no intervening await.
+                                # A second overflow triggers another reconciliation.
+                                if await self._publish_retained(client, events.retained_state()):
+                                    return
+                            else:
+                                await self.publish_event(client, event)
             finally:
                 with contextlib.suppress(Exception):
                     await asyncio.wait_for(
@@ -204,6 +208,16 @@ class MqttPublisher:
                         ),
                         timeout=self.settings.timeout,
                     )
+
+    async def _publish_retained(self, client: Any, state: list[TelemetryEvent]) -> bool:
+        """Publish a retained snapshot and report whether the service is stopping."""
+        stopping = False
+        for event in state:
+            if event.type is EventType.SERVICE_AVAILABILITY:
+                stopping = event.data.get("available") is False
+            else:
+                await self.publish_event(client, event)
+        return stopping
 
     def _service_payload(self, available: bool, *, sequence: int) -> str:
         return json.dumps(

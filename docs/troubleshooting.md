@@ -1,4 +1,4 @@
-# Troubleshooting pitblu-core v1.0.0
+# Troubleshooting pitblu-core v1.1.0
 
 For everyday use, start with the [cook's quick start](bbq-quick-start.md).
 

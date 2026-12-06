@@ -30,6 +30,12 @@ def test_probe_requires_valid_number_and_consistent_temperature() -> None:
         ProbeReading(1, True, True, 20.0, NOW, 0, TelemetrySource.PHYSICAL)
 
 
+@pytest.mark.parametrize("temperature", [float("nan"), float("inf"), float("-inf")])
+def test_probe_rejects_nonfinite_temperature(temperature: float) -> None:
+    with pytest.raises(ValueError, match="must be finite"):
+        probe(1, temperature=temperature)
+
+
 def test_snapshot_validates_probes_and_battery() -> None:
     snapshot = DeviceSnapshot(
         "igrill-v202", (probe(1), probe(2)), 60, True, NOW, 1, TelemetrySource.PHYSICAL

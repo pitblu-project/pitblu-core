@@ -1,7 +1,7 @@
 # Dependency and licence audit
 
 This is a dated dependency and licence review from 8 September 2026, not a
-current v1.0.0 version lock. The current pinned direct requirements are in
+current version lock. The current pinned direct requirements are in
 [pyproject.toml](../pyproject.toml); CI inventories and audit artifacts show
 the resolved dependencies for each supported Python version. Original gateway
 code remains MIT. No external application source was copied or adapted during
@@ -88,10 +88,12 @@ local inventory. The Python 3.12/3.13 scans had no known advisories. Python 3.11
 preinstalled setuptools 79.0.1 triggered
 [GHSA-h35f-9h28-mq5c](https://github.com/pypa/setuptools/security/advisories/GHSA-h35f-9h28-mq5c),
 an exclusion issue when building source archives on Unicode-normalising filesystems.
-It is not a declared gateway runtime dependency. CI now explicitly installs
-setuptools 83.0.0, the scanner's reported fixed version, before building/testing,
-and reruns the scan rather than ignoring the finding. Consult current CI for
-the latest scan result. The gateway itself uses Hatchling, not setuptools, to build.
+CI pinned setuptools 83.0.0 to address that advisory. The v1.1.0 release audit
+flagged that pin under the newer
+[GHSA-xmj3-9gf7-h52w](https://github.com/advisories/GHSA-xmj3-9gf7-h52w).
+CI now installs 84.1.0, the first patched release for that advisory, before
+running the same scan. The gateway builds with Hatchling and does not use
+setuptools as a runtime dependency.
 
 ## Publication boundary
 

@@ -3,17 +3,26 @@
 from __future__ import annotations
 
 import asyncio
-from dataclasses import dataclass
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 
 from pitblu_core.events import EventBus, EventType, TelemetryEvent
-from pitblu_core.models import DeviceSnapshot, TelemetrySource, utc_now
+from pitblu_core.models import DeviceSnapshot, ProbeReading, TelemetrySource, utc_now
 
 
 @dataclass(slots=True)
 class _CurrentSnapshot:
     snapshot: DeviceSnapshot
-    stale: bool = False
+    battery_stale: bool = False
+    stale_probes: set[int] = field(default_factory=set)
+
+    def probe_available(self, probe: ProbeReading) -> bool:
+        return probe.available and probe.number not in self.stale_probes
+
+    @property
+    def available(self) -> bool:
+        return any(self.probe_available(probe) for probe in self.snapshot.probes)
 
 
 @dataclass(slots=True)
@@ -32,16 +41,21 @@ class TelemetryState:
         *,
         stale_after: float = 15,
         heartbeat_stale_after: float = 15,
+        clock: Callable[[], datetime] = utc_now,
+        sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
     ) -> None:
         if min(stale_after, heartbeat_stale_after) <= 0:
             raise ValueError("stale thresholds must be positive")
         self.events = events
         self.stale_after = timedelta(seconds=stale_after)
         self.heartbeat_stale_after = timedelta(seconds=heartbeat_stale_after)
+        self._clock = clock
+        self._sleep = sleep
         self._current: dict[str, _CurrentSnapshot] = {}
         self._stale_tasks: dict[str, asyncio.Task[None]] = {}
         self._heartbeats: dict[str, _HeartbeatState] = {}
         self._heartbeat_stale_tasks: dict[str, asyncio.Task[None]] = {}
+        # Public IDs can be reused after deletion. Keep stream sequences for the session.
         self._event_sequences: dict[tuple[str, EventType, int | None], int] = {}
 
     def _sequence(
@@ -56,23 +70,34 @@ class TelemetryState:
         self._event_sequences[key] = sequence
         return sequence
 
-    async def record(self, device_id: str, snapshot: DeviceSnapshot) -> None:
-        current = self._current.get(device_id)
-        if current is not None and snapshot.observed_at <= current.snapshot.observed_at:
+    async def record(self, device_id: str, snapshot: DeviceSnapshot) -> bool:
+        """Store a new cycle and report whether it contains usable probe observations."""
+        previous = self._current.get(device_id)
+        if previous is not None and snapshot.observed_at <= previous.snapshot.observed_at:
             await self.mark_stale()
-            return
+            return False
         if snapshot.successful_communication_at is not None:
             await self.communication_succeeded(
                 device_id,
                 snapshot.successful_communication_at,
                 snapshot.source,
             )
-        self._current[device_id] = _CurrentSnapshot(snapshot)
-        previous = self._stale_tasks.pop(device_id, None)
-        if previous is not None:
-            previous.cancel()
+        cutoff = self._clock() - self.stale_after
+        current = _CurrentSnapshot(
+            snapshot,
+            battery_stale=snapshot.observed_at <= cutoff,
+            stale_probes={
+                probe.number
+                for probe in snapshot.probes
+                if probe.available and probe.observed_at <= cutoff
+            },
+        )
+        self._current[device_id] = current
+        previous_task = self._stale_tasks.pop(device_id, None)
+        if previous_task is not None:
+            previous_task.cancel()
         self._stale_tasks[device_id] = asyncio.create_task(
-            self._mark_stale_after_deadline(device_id, snapshot)
+            self._mark_stale_after_deadline(device_id, current)
         )
         common = {
             "source": snapshot.source,
@@ -85,7 +110,7 @@ class TelemetryState:
                 sequence=self._sequence(
                     device_id, EventType.DEVICE_AVAILABILITY, None, snapshot.sequence
                 ),
-                data={"available": any(probe.available for probe in snapshot.probes)},
+                data={"available": current.available},
                 **common,
             )
         )
@@ -101,35 +126,33 @@ class TelemetryState:
         )
         battery_time = snapshot.battery_observed_at or snapshot.observed_at
         previous_battery_time = (
-            current.snapshot.battery_observed_at or current.snapshot.observed_at
-            if current
+            previous.snapshot.battery_observed_at or previous.snapshot.observed_at
+            if previous
             else None
         )
-        if current is None or current.stale or battery_time != previous_battery_time:
+        if (
+            previous is None
+            or previous.battery_stale != current.battery_stale
+            or battery_time != previous_battery_time
+        ):
             await self.events.publish(
                 TelemetryEvent(
                     type=EventType.BATTERY,
                     sequence=self._sequence(device_id, EventType.BATTERY, None, snapshot.sequence),
                     data={
-                        "available": snapshot.battery_available,
-                        "percentage": snapshot.battery_percent,
+                        "available": snapshot.battery_available and not current.battery_stale,
+                        "percentage": None if current.battery_stale else snapshot.battery_percent,
                     },
                     **(common | {"observed_at": battery_time}),
                 )
             )
         for probe in snapshot.probes:
-            await self.events.publish(
-                TelemetryEvent(
-                    type=EventType.PROBE_AVAILABILITY,
-                    sequence=self._sequence(
-                        device_id, EventType.PROBE_AVAILABILITY, probe.number, probe.sequence
-                    ),
-                    probe=probe.number,
-                    data={"available": probe.available, "present": probe.present},
-                    **common,
-                )
+            available = current.probe_available(probe)
+            reason = "stale" if probe.number in current.stale_probes else None
+            await self._publish_probe_availability(
+                device_id, probe, available=available, reason=reason
             )
-            if probe.available and probe.present and probe.temperature_c is not None:
+            if available and probe.temperature_c is not None:
                 await self.events.publish(
                     TelemetryEvent(
                         type=EventType.PROBE_TEMPERATURE,
@@ -138,72 +161,109 @@ class TelemetryState:
                         ),
                         probe=probe.number,
                         data={"temperatureC": probe.temperature_c},
-                        **common,
+                        **(common | {"observed_at": probe.observed_at}),
                     )
                 )
+        return current.available
 
     async def mark_stale(
         self, now: datetime | None = None, *, force_device: str | None = None, reason: str = "stale"
     ) -> tuple[str, ...]:
-        current_time = now or utc_now()
+        current_time = now or self._clock()
+        cutoff = current_time - self.stale_after
         changed: list[str] = []
         for device_id, current in self._current.items():
             snapshot = current.snapshot
-            if current.stale or (
-                device_id != force_device and current_time - snapshot.observed_at < self.stale_after
-            ):
+            forced = device_id == force_device
+            if force_device is not None and not forced:
                 continue
-            current.stale = True
+            expired = [
+                probe
+                for probe in snapshot.probes
+                if current.probe_available(probe) and (forced or probe.observed_at <= cutoff)
+            ]
+            expire_battery = not current.battery_stale and (
+                forced or snapshot.observed_at <= cutoff
+            )
+            if not expired and not expire_battery:
+                continue
+            was_available = current.available
+            current.stale_probes.update(probe.number for probe in expired)
+            if expire_battery:
+                current.battery_stale = True
             changed.append(device_id)
             common = {
                 "source": snapshot.source,
                 "device_id": device_id,
                 "observed_at": current_time,
             }
-            await self.events.publish(
-                TelemetryEvent(
-                    type=EventType.DEVICE_AVAILABILITY,
-                    sequence=self._sequence(
-                        device_id, EventType.DEVICE_AVAILABILITY, None, snapshot.sequence
-                    ),
-                    data={"available": False, "reason": reason},
-                    **common,
-                )
-            )
-            await self.events.publish(
-                TelemetryEvent(
-                    type=EventType.BATTERY,
-                    sequence=self._sequence(device_id, EventType.BATTERY, None, snapshot.sequence),
-                    data={"available": False, "percentage": None, "reason": reason},
-                    **common,
-                )
-            )
-            for probe in snapshot.probes:
+            if was_available and not current.available:
                 await self.events.publish(
                     TelemetryEvent(
-                        type=EventType.PROBE_AVAILABILITY,
+                        type=EventType.DEVICE_AVAILABILITY,
                         sequence=self._sequence(
-                            device_id,
-                            EventType.PROBE_AVAILABILITY,
-                            probe.number,
-                            probe.sequence,
+                            device_id, EventType.DEVICE_AVAILABILITY, None, snapshot.sequence
                         ),
-                        probe=probe.number,
-                        data={"available": False, "present": probe.present, "reason": reason},
+                        data={"available": False, "reason": reason},
                         **common,
                     )
                 )
+            if expire_battery:
+                await self.events.publish(
+                    TelemetryEvent(
+                        type=EventType.BATTERY,
+                        sequence=self._sequence(
+                            device_id, EventType.BATTERY, None, snapshot.sequence
+                        ),
+                        data={"available": False, "percentage": None, "reason": reason},
+                        **(
+                            common
+                            | {"observed_at": snapshot.battery_observed_at or snapshot.observed_at}
+                        ),
+                    )
+                )
+            for probe in expired:
+                await self._publish_probe_availability(
+                    device_id, probe, available=False, reason=reason
+                )
         return tuple(changed)
 
-    async def _mark_stale_after_deadline(self, device_id: str, snapshot: DeviceSnapshot) -> None:
-        delay = max(
-            0.0,
-            (snapshot.observed_at + self.stale_after - utc_now()).total_seconds(),
+    async def _publish_probe_availability(
+        self, device_id: str, probe: ProbeReading, *, available: bool, reason: str | None
+    ) -> None:
+        data: dict[str, object] = {"available": available, "present": probe.present}
+        if reason is not None:
+            data["reason"] = reason
+        if probe.error_code is not None:
+            data["errorCode"] = probe.error_code
+        await self.events.publish(
+            TelemetryEvent(
+                type=EventType.PROBE_AVAILABILITY,
+                sequence=self._sequence(
+                    device_id, EventType.PROBE_AVAILABILITY, probe.number, probe.sequence
+                ),
+                source=probe.source,
+                device_id=device_id,
+                observed_at=probe.observed_at,
+                probe=probe.number,
+                data=data,
+            )
         )
-        await asyncio.sleep(delay)
-        current = self._current.get(device_id)
-        if current is not None and current.snapshot is snapshot:
-            await self.mark_stale()
+
+    async def _mark_stale_after_deadline(self, device_id: str, current: _CurrentSnapshot) -> None:
+        snapshot = current.snapshot
+        while self._current.get(device_id) is current:
+            pending = [
+                probe.observed_at for probe in snapshot.probes if current.probe_available(probe)
+            ]
+            if not current.battery_stale:
+                pending.append(snapshot.observed_at)
+            if not pending:
+                return
+            delay = max(0.0, (min(pending) + self.stale_after - self._clock()).total_seconds())
+            await self._sleep(delay)
+            if self._current.get(device_id) is current:
+                await self.mark_stale()
 
     async def connection(self, device_id: str, state: str) -> None:
         current = self._current.get(device_id)
@@ -257,16 +317,18 @@ class TelemetryState:
         previous = heartbeat.last_successful_communication_at
         if previous is not None and observed_at <= previous:
             return
-        heartbeat.status = "healthy"
+        fresh = self._clock() - observed_at < self.heartbeat_stale_after
+        heartbeat.status = "healthy" if fresh else "stale"
         heartbeat.last_successful_communication_at = observed_at
         heartbeat.successful_source = source
         task = self._heartbeat_stale_tasks.pop(device_id, None)
         if task is not None:
             task.cancel()
         await self._publish_heartbeat(device_id, heartbeat, observed_at=observed_at)
-        self._heartbeat_stale_tasks[device_id] = asyncio.create_task(
-            self._mark_heartbeat_stale_after_deadline(device_id, observed_at)
-        )
+        if fresh:
+            self._heartbeat_stale_tasks[device_id] = asyncio.create_task(
+                self._mark_heartbeat_stale_after_deadline(device_id, observed_at)
+            )
 
     async def heartbeat_disconnected(self, device_id: str) -> None:
         heartbeat = self._heartbeats.get(device_id)
@@ -293,9 +355,9 @@ class TelemetryState:
     ) -> None:
         delay = max(
             0.0,
-            (successful_at + self.heartbeat_stale_after - utc_now()).total_seconds(),
+            (successful_at + self.heartbeat_stale_after - self._clock()).total_seconds(),
         )
-        await asyncio.sleep(delay)
+        await self._sleep(delay)
         heartbeat = self._heartbeats.get(device_id)
         if (
             heartbeat is not None
@@ -303,7 +365,7 @@ class TelemetryState:
             and heartbeat.last_successful_communication_at == successful_at
         ):
             heartbeat.status = "stale"
-            await self._publish_heartbeat(device_id, heartbeat, observed_at=utc_now())
+            await self._publish_heartbeat(device_id, heartbeat, observed_at=self._clock())
 
     async def _publish_heartbeat(
         self,
@@ -354,8 +416,9 @@ class TelemetryState:
                 "unknown" if heartbeat.last_successful_communication_at is None else "stale"
             )
             data["fresh"] = False
+        sequence = self._event_sequences.get((device_id, EventType.THERMOMETER_HEARTBEAT, None), 0)
         return data | {
-            "sequence": max(1, heartbeat.sequence),
+            "sequence": max(1, sequence),
             "source": (
                 heartbeat.successful_source.value
                 if heartbeat.successful_source is not None
@@ -373,12 +436,9 @@ class TelemetryState:
         heartbeat_task = self._heartbeat_stale_tasks.pop(device_id, None)
         if heartbeat_task is not None:
             heartbeat_task.cancel()
+        # EventBus keeps terminal events for MQTT reconciliation after overflow.
         self._current.pop(device_id, None)
         self._heartbeats.pop(device_id, None)
-        self.events.forget_device(device_id)
-        self._event_sequences = {
-            key: value for key, value in self._event_sequences.items() if key[0] != device_id
-        }
 
     async def close(self) -> None:
         tasks = (*self._stale_tasks.values(), *self._heartbeat_stale_tasks.values())
@@ -393,24 +453,25 @@ class TelemetryState:
         current = self._current.get(device_id)
         if current is None:
             return []
-        return [
-            {
-                "probe": probe.number,
-                "available": probe.available and not current.stale,
-                "present": probe.present,
-                "fresh": not current.stale,
-                "temperatureC": None if current.stale else probe.temperature_c,
-                "observedAt": probe.observed_at.isoformat(),
-                "sequence": probe.sequence,
-                "source": probe.source.value,
-                "errorCode": "stale" if current.stale else probe.error_code,
-            }
-            for probe in current.snapshot.probes
-        ]
-
-    def observed_at(self, device_id: str) -> datetime | None:
-        current = self._current.get(device_id)
-        return current.snapshot.observed_at if current else None
+        result: list[dict[str, object]] = []
+        for probe in current.snapshot.probes:
+            available = current.probe_available(probe)
+            result.append(
+                {
+                    "probe": probe.number,
+                    "available": available,
+                    "present": probe.present,
+                    "fresh": available,
+                    "temperatureC": probe.temperature_c if available else None,
+                    "observedAt": probe.observed_at.isoformat(),
+                    "sequence": probe.sequence,
+                    "source": probe.source.value,
+                    "errorCode": "stale"
+                    if probe.number in current.stale_probes
+                    else probe.error_code,
+                }
+            )
+        return result
 
     def battery(self, device_id: str) -> dict[str, object] | None:
         current = self._current.get(device_id)
@@ -418,9 +479,9 @@ class TelemetryState:
             return None
         snapshot = current.snapshot
         return {
-            "available": snapshot.battery_available and not current.stale,
-            "fresh": not current.stale,
-            "percentage": None if current.stale else snapshot.battery_percent,
+            "available": snapshot.battery_available and not current.battery_stale,
+            "fresh": snapshot.battery_available and not current.battery_stale,
+            "percentage": None if current.battery_stale else snapshot.battery_percent,
             "observedAt": (snapshot.battery_observed_at or snapshot.observed_at).isoformat(),
             "sequence": snapshot.sequence,
             "source": snapshot.source.value,

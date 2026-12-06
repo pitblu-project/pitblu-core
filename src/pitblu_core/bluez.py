@@ -30,19 +30,29 @@ async def _command(action: str, identity: str) -> bytes:
             await process.wait()
 
 
-async def release_registered_connection(identity: str) -> bool:
+def _reported_connected(info: bytes) -> bool | None:
+    fields = [line.strip() for line in info.splitlines() if line.strip().startswith(b"Connected:")]
+    if fields == [b"Connected: yes"]:
+        return True
+    if fields == [b"Connected: no"]:
+        return False
+    return None
+
+
+async def release_registered_connection(
+    identity: str, *, confirm_disconnected: bool = False
+) -> bool:
     """Never unpair, scan by name, or reset an adapter; only release this identity."""
     if sys.platform != "linux" or not re.fullmatch(
         r"(?:[0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}", identity
     ):
         return False
     try:
-        info = await _command("info", identity)
-        if not any(line.strip() == b"Connected: yes" for line in info.splitlines()):
-            return False
+        connected = _reported_connected(await _command("info", identity))
+        if connected is not True:
+            return confirm_disconnected and connected is False
         await _command("disconnect", identity)
-        info = await _command("info", identity)
-        if any(line.strip() == b"Connected: yes" for line in info.splitlines()):
+        if _reported_connected(await _command("info", identity)) is not False:
             raise AdapterError("registered-device BlueZ connection could not be released")
         return True
     except (OSError, TimeoutError) as exc:

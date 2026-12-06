@@ -2,9 +2,9 @@
 
 ## Version and scope
 
-The current release is v1.0.0. Start with [installation](installation.md) or
-the [quick start](bbq-quick-start.md). Some physical checks were waived at
-publication; the [release status](release-status.md) explains the limits.
+The guides target v1.1.0. Start with [installation](installation.md) or
+the [quick start](bbq-quick-start.md). See the [release status](release-status.md)
+for automated and physical validation.
 Git tags and releases identify published versions.
 
 ## For cooks
@@ -33,7 +33,9 @@ Git tags and releases identify published versions.
 
 ## Release assurance
 
-- [v1.0.0 release notes](v1.0.0-release-notes.md) and [release status](release-status.md)
+- [v1.1.0 release notes](v1.1.0-release-notes.md), [release status](release-status.md) and
+  [review resolution](reviews/1.1.0-review-resolution.md)
+- [v1.0.0 release notes](v1.0.0-release-notes.md)
 - [Physical acceptance checklist](physical-acceptance.md)
 - [Pi and iGrill test evidence](physical-evidence.md)
 - [Security policy and operating limits](../SECURITY.md)
@@ -50,7 +52,7 @@ Git tags and releases identify published versions.
 
 Maintain one current installation path and integration contract. Keep historical
 test details only where they explain a current limitation or provide provenance;
-Git history retains superseded plans. Active guides target v1.0.0.
+Git history retains superseded plans. Active guides target v1.1.0.
 
 Update affected guides alongside code changes. Verify relative links and examples,
 state the release baseline, and distinguish implemented functionality, limitations

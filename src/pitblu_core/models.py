@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from enum import StrEnum
+from math import isfinite
 
 
 class TelemetrySource(StrEnum):
@@ -47,12 +48,17 @@ class ProbeReading:
             raise ValueError("probe observation time must be timezone-aware")
         if self.sequence < 1:
             raise ValueError("probe sequence must be positive")
-        if self.temperature_c is not None and (not self.available or not self.present):
-            raise ValueError("a temperature requires an available, present probe")
+        if self.temperature_c is not None:
+            if not self.available or not self.present:
+                raise ValueError("a temperature requires an available, present probe")
+            if not isfinite(self.temperature_c):
+                raise ValueError("a temperature must be finite")
 
 
 @dataclass(frozen=True, slots=True)
 class DeviceSnapshot:
+    """Assembled cycle with its own timestamp and individual measurement observations."""
+
     model: str
     probes: tuple[ProbeReading, ...]
     battery_percent: int | None

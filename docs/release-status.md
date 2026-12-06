@@ -1,21 +1,44 @@
-# v1.0.0 release status
+# v1.1.0 release status
 
-v1.0.0 is the published release. The release owner chose to publish it before
-every physical acceptance check was complete. **Waived does not mean passed.**
+The [release notes](v1.1.0-release-notes.md) describe the changes. The
+[review resolution](reviews/1.1.0-review-resolution.md) identifies the
+implementation, tests and evidence limits for each finding. GitHub tags and
+releases are the publication record for this version.
 
-Physical testing before publication showed four probes matching the iGrill
-display, successful reconnection and recovery, live REST/SSE/MQTT readings,
-and a twelve-hour monitored run with no recorded errors. The tested gateway
-implementation is unchanged in v1.0.0, but the published package had not
-itself been installed and checked on the Pi at publication. See the
-[Pi test record](physical-evidence.md) for what was actually observed.
+## Automated validation
 
-Still unverified: heartbeat ageing while the Bluetooth link remains connected
-but stops responding, and several items without recorded physical results,
-including fresh registration, invalid-value handling, token rotation and a
-clean install/rollback of the published package. Supported-Python CI passed,
-but software tests cannot establish those physical results. The
-[acceptance checklist](physical-acceptance.md) tracks these limits.
+The local Linux matrix ran the full suite with the repository's 90% coverage
+minimum.
 
-During a cook, keep checking the iGrill independently. This gateway does not
-provide cooking alarms or food-safety decisions.
+| Python | Pytest | Coverage |
+| --- | --- | --- |
+| 3.11.18 | 223 passed | 91.66% |
+| 3.12.14 | 223 passed | 91.69% |
+| 3.13.5 | 223 passed | 91.69% |
+
+The matrix also ran Ruff linting and formatting, mypy, deployment shell
+syntax, a clean standalone wheel install outside the checkout, CLI help and
+entry-point checks, dependency inventories and `pip-audit`. The audits found
+no known vulnerabilities after the CI-only setuptools pin was updated to
+84.1.0. See the [dependency audit](dependency-audit.md).
+
+GitHub Actions records the hosted results separately for each pushed commit.
+
+## Physical and integration acceptance
+
+| Check | v1.1.0 result |
+| --- | --- |
+| Raspberry Pi install, upgrade, rollback, systemd startup and reboot | Not run |
+| BlueZ adapter and real iGrill V202 connection, cancellation and recovery | Not run |
+| Temperature comparison across probe sockets and physical endurance | Not run |
+| Live MQTT broker delivery and outage recovery | Not run |
+
+Automated tests use controlled clocks, fake BLE clients, loopback HTTP
+endpoints and a controlled MQTT client. The [Pi test record](physical-evidence.md)
+and [physical acceptance checklist](physical-acceptance.md) document earlier
+builds and the checks waived at v1.0.0 publication.
+
+Weber specifies an iGrill 2 measurement range of −30 to 300 °C. The V202
+wire representation of below-zero readings remains unverified. See the
+[Bluetooth documentation](bluetooth.md) for the supported decoding and
+[provenance](provenance.md) for the supporting evidence.

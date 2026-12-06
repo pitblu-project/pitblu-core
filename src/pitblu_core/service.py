@@ -36,6 +36,10 @@ _SAFE_ADAPTER_FAILURES = frozenset(
         "device challenge read timed out",
         "device response write timed out",
         "device challenge has an invalid length",
+        "BLE connection belongs to another device",
+        "BLE connection is not initialised",
+        "BLE connection could not be released",
+        "BLE disconnect timed out",
         "registered-device BlueZ command failed",
         "registered-device BlueZ connection could not be released",
         "registered-device BlueZ recovery unavailable",
@@ -107,8 +111,10 @@ class AdministrationService:
         self._tasks: set[asyncio.Task[None]] = set()
         self._polling_tasks: dict[str, asyncio.Task[None]] = {}
         self._recoveries: dict[str, asyncio.Task[None]] = {}
+        self._recovery_attempts: set[str] = set()
         self._backoffs: dict[str, BackoffPolicy] = {}
         self._active: dict[str, dict[str, object]] = {}
+        self._deleting: set[str] = set()
         self._io_lock = asyncio.Lock()
         self._owner: str | None = None
         self._closing = False
@@ -133,7 +139,7 @@ class AdministrationService:
         self._discovery_task = asyncio.create_task(self._discovery_loop())
         for row in self.store.devices():
             device_id = str(row["device_id"])
-            await self._register_heartbeat(device_id, str(row["desired_state"]))
+            await self._register_heartbeat(device_id)
             self.store.update_device(device_id, {"observed_state": "disconnected"})
             if (
                 row["desired_state"] == "connected"
@@ -143,9 +149,12 @@ class AdministrationService:
                 self._owner = device_id
                 self._schedule_recovery(device_id, immediate=True)
 
-    async def _register_heartbeat(self, device_id: str, desired_state: str) -> None:
+    async def _register_heartbeat(self, device_id: str) -> None:
+        row = self.store.device(device_id)
+        if row is None:
+            return
         await self.telemetry.register_heartbeat(device_id, self.adapter.source)
-        if desired_state == "disconnected":
+        if row["desired_state"] == "disconnected":
             await self.telemetry.heartbeat_disconnected(device_id)
 
     async def _discovery_loop(self) -> None:
@@ -296,7 +305,7 @@ class AdministrationService:
         }
         self.store.save_device(row)
         self.telemetry.ensure_heartbeat(device_id, self.adapter.source)
-        self._schedule(self._register_heartbeat(device_id, "disconnected"))
+        self._schedule(self._register_heartbeat(device_id))
         return self._device_view(row)
 
     def devices(self) -> list[dict[str, object]]:
@@ -327,6 +336,8 @@ class AdministrationService:
         *,
         update_friendly_name: bool = True,
     ) -> dict[str, object]:
+        if device_id in self._deleting:
+            raise StateConflictError("device deletion is in progress")
         values: dict[str, object] = {}
         if update_friendly_name:
             values["friendly_name"] = friendly_name
@@ -346,23 +357,37 @@ class AdministrationService:
             values["auto_reconnect"] = automatic_reconnection
         if values and not self.store.update_device(device_id, values):
             raise ResourceNotFoundError("device not found")
+        if automatic_reconnection is False and device_id not in self._recovery_attempts:
+            task = self._recoveries.get(device_id)
+            if task is not None and not task.cancelling():
+                task.cancel()
         return self.device(device_id)
 
     async def delete_device(self, device_id: str) -> None:
         self.device(device_id)
-        active = self._active.get(device_id)
-        if active and active["status"] in {"queued", "running"}:
+        if device_id in self._deleting or self._active_operation(device_id):
             raise StateConflictError("device operation is in progress")
-        await self._stop_recovery(device_id)
-        if self._connected_device == device_id:
-            await self._stop_polling(device_id)
-            async with self._io_lock:
-                await self.adapter.disconnect()
-            self._connected_device = None
-        await self.telemetry.remove(device_id)
-        self.store.delete_device(device_id)
-        if self._owner == device_id:
-            self._owner = None
+        self._deleting.add(device_id)
+        self.store.update_device(device_id, {"desired_state": "disconnected"})
+        try:
+            await self._stop_recovery(device_id)
+            try:
+                await self._release_link(device_id)
+            except Exception as exc:
+                await self._record_disconnect(device_id)
+                raise StateConflictError("BLE connection could not be released") from exc
+            await self.telemetry.remove(device_id)
+            self.store.delete_device(device_id)
+            self._active.pop(device_id, None)
+            self._backoffs.pop(device_id, None)
+            if self._owner == device_id:
+                self._owner = None
+        finally:
+            self._deleting.remove(device_id)
+
+    def _active_operation(self, device_id: str) -> dict[str, object] | None:
+        operation = self._active.get(device_id)
+        return operation if operation and operation["status"] in {"queued", "running"} else None
 
     def start_connection_operation(
         self, device_id: str, action: Literal["connect", "disconnect", "reconnect"]
@@ -371,8 +396,10 @@ class AdministrationService:
             raise ResourceNotFoundError("device not found")
         if self._closing:
             raise StateConflictError("service is stopping")
-        active = self._active.get(device_id)
-        if active and active["status"] in {"queued", "running"}:
+        if device_id in self._deleting:
+            raise StateConflictError("device deletion is in progress")
+        active = self._active_operation(device_id)
+        if active:
             if active["kind"] == action:
                 return _operation_view(active)
             raise StateConflictError("device operation is in progress")
@@ -386,6 +413,36 @@ class AdministrationService:
         self._active[device_id] = operation
         self._schedule(self._execute_connection(operation, device_id, action))
         return _operation_view(operation)
+
+    async def _release_link(self, device_id: str) -> None:
+        await self._stop_polling(device_id)
+        # The reservation exists before connect() and survives a failed release.
+        # A snapshot and its polling task are not evidence of who owns the link.
+        if self._owner == device_id:
+            async with self._io_lock:
+                await self.adapter.disconnect()
+                if self.adapter.is_connected:
+                    raise AdapterError("BLE connection could not be released")
+            self._connected_device = None
+
+    async def _record_disconnect(self, device_id: str) -> None:
+        live_link = self._owner == device_id and self.adapter.is_connected
+        observed = "degraded" if live_link else "disconnected"
+        self.store.update_device(device_id, {"observed_state": observed})
+        await self.telemetry.connection(device_id, observed)
+        if observed == "degraded":
+            await self.telemetry.mark_stale(force_device=device_id, reason="disconnect_failed")
+        await self.telemetry.heartbeat_disconnected(device_id)
+
+    async def _cleanup_connection_attempt(self, device_id: str) -> None:
+        with contextlib.suppress(Exception):
+            await self._release_link(device_id)
+        observed = "degraded" if self.adapter.is_connected else "disconnected"
+        self.store.update_device(device_id, {"observed_state": observed})
+        await self.telemetry.connection(device_id, observed)
+        row = self.store.device(device_id)
+        if row and row["desired_state"] == "disconnected":
+            await self.telemetry.heartbeat_disconnected(device_id)
 
     async def _execute_connection(
         self,
@@ -403,37 +460,34 @@ class AdministrationService:
             self._finish(operation, ResourceNotFoundError("device not found"))
             return
         stage = "prepare"
+        connection_started = False
         try:
             if not recovering:
                 await self._stop_recovery(device_id)
             if action == "disconnect":
                 stage = "disconnect"
-                await self._stop_polling(device_id)
-                if self._owner in {None, device_id}:
-                    async with self._io_lock:
-                        await self.adapter.disconnect()
-                        self._candidates.pop(str(row["discovery_id"]), None)
-                    self._connected_device = None
+                await self._release_link(device_id)
+                if self._owner == device_id:
+                    self._candidates.pop(str(row["discovery_id"]), None)
                     self._owner = None
-                await self.telemetry.connection(device_id, "disconnected")
-                await self.telemetry.heartbeat_disconnected(device_id)
-                self.store.update_device(
-                    device_id,
-                    {"desired_state": "disconnected", "observed_state": "disconnected"},
-                )
+                await self._record_disconnect(device_id)
             else:
+                poller = self._polling_tasks.get(device_id)
                 if (
                     action == "connect"
                     and self._connected_device == device_id
                     and self.adapter.is_connected
+                    and poller is not None
+                    and not poller.done()
+                    and not poller.cancelling()
                 ):
                     self._finish(operation)
                     return
                 await self.telemetry.heartbeat_expected(device_id)
                 if action == "reconnect":
-                    await self._stop_polling(device_id)
+                    stage = "disconnect"
+                    await self._release_link(device_id)
                     async with self._io_lock:
-                        await self.adapter.disconnect()
                         identity = row.get("identity")
                         if isinstance(identity, str):
                             # Bleak may have disconnected its client while BlueZ still
@@ -441,6 +495,8 @@ class AdministrationService:
                             # before resolving a fresh discovery candidate.
                             stage = "bluez_release"
                             await self.adapter.recover_registered(identity)
+                else:
+                    await self._stop_polling(device_id)
                 # Discovery replaces the adapter's candidate cache. Keep resolution and
                 # connection atomic so background scans cannot invalidate the selection.
                 async with self._io_lock:
@@ -485,10 +541,12 @@ class AdministrationService:
                     machine.discovered()
                     machine.request_connect(force=action == "reconnect")
                     machine.transition(ConnectionState.INITIALISING)
+                    self.store.update_device(device_id, {"observed_state": machine.observed.value})
                     stage = "connect_initialise"
+                    connection_started = True
                     initialised_at = await self.adapter.connect(candidate)
                     machine.transition(ConnectionState.CONNECTED)
-                    machine.transition(ConnectionState.POLLING)
+                    self.store.update_device(device_id, {"observed_state": machine.observed.value})
                     if initialised_at is not None:
                         await self.telemetry.communication_succeeded(
                             device_id,
@@ -497,6 +555,17 @@ class AdministrationService:
                         )
                     stage = "initial_read"
                     snapshot = await self.adapter.read_snapshot()
+                    if not self.adapter.is_connected:
+                        raise AdapterError("BLE connection dropped during initial snapshot")
+                if recovering and (
+                    device_id in self._deleting or self._active_operation(device_id)
+                ):
+                    # Mark cancellation before cleanup so an administrative waiter
+                    # does not inject another cancellation during link release.
+                    task = asyncio.current_task()
+                    assert task is not None
+                    task.cancel()
+                    await asyncio.sleep(0)
                 stage = "record_snapshot"
                 await self.telemetry.record(device_id, snapshot)
                 self._connected_device = device_id
@@ -504,12 +573,15 @@ class AdministrationService:
                 self.last_failure_stage = None
                 self.last_failure_type = None
                 self.last_failure_detail = None
+                machine.transition(ConnectionState.POLLING)
                 self._start_polling(device_id)
                 self.store.update_device(
                     device_id,
-                    {"desired_state": "connected", "observed_state": machine.observed.value},
+                    {"observed_state": machine.observed.value},
                 )
         except asyncio.CancelledError:
+            if connection_started:
+                await self._cleanup_connection_attempt(device_id)
             operation.update(
                 {
                     "status": "failed",
@@ -520,6 +592,8 @@ class AdministrationService:
             self.store.save_operation(operation)
             raise
         except Exception as exc:
+            if connection_started:
+                await self._cleanup_connection_attempt(device_id)
             self.last_error = "device_operation_failed"
             self.last_failure_stage = stage
             self.last_failure_type = type(exc).__name__
@@ -535,8 +609,11 @@ class AdministrationService:
                     }
                 )
             )
-            observed = "disconnected" if action == "disconnect" else "backoff"
-            self.store.update_device(device_id, {"observed_state": observed})
+            if action == "disconnect":
+                await self._record_disconnect(device_id)
+            else:
+                observed = "degraded" if self.adapter.is_connected else "backoff"
+                self.store.update_device(device_id, {"observed_state": observed})
             self._finish(operation, exc)
             if action != "disconnect" and not recovering:
                 self._schedule_recovery(device_id)
@@ -556,7 +633,8 @@ class AdministrationService:
         recovery = tuple(self._recoveries.values())
         self._recoveries.clear()
         for task in recovery:
-            task.cancel()
+            if not task.cancelling():
+                task.cancel()
         if recovery:
             await asyncio.gather(*recovery, return_exceptions=True)
         polling = tuple(self._polling_tasks.values())
@@ -570,29 +648,38 @@ class AdministrationService:
                 task.cancel()
             await asyncio.gather(*self._tasks, return_exceptions=True)
         self.store.interrupt_operations(utc_now().isoformat())
-        if self._connected_device is not None:
-            await self.telemetry.connection(self._connected_device, "disconnected")
-            self.store.update_device(self._connected_device, {"observed_state": "disconnected"})
         with contextlib.suppress(Exception):
             await asyncio.wait_for(self.adapter.disconnect(), timeout=self.shutdown_timeout)
+        device_id = self._owner or self._connected_device
+        if device_id is not None:
+            observed = "degraded" if self.adapter.is_connected else "disconnected"
+            await self.telemetry.connection(device_id, observed)
+            self.store.update_device(device_id, {"observed_state": observed})
+            if observed == "degraded":
+                await self.telemetry.mark_stale(force_device=device_id, reason="shutdown")
         await self.telemetry.close()
 
     async def _stop_recovery(self, device_id: str) -> None:
-        task = self._recoveries.pop(device_id, None)
+        task = self._recoveries.get(device_id)
         if task is not None:
-            task.cancel()
-            await asyncio.gather(task, return_exceptions=True)
+            if not task.cancelling():
+                task.cancel()
+            await asyncio.shield(asyncio.gather(task, return_exceptions=True))
+
+    def _recovery_allowed(self, device_id: str) -> bool:
+        row = self.store.device(device_id)
+        return bool(
+            not self._closing
+            and self._owner == device_id
+            and device_id not in self._deleting
+            and not self._active_operation(device_id)
+            and row
+            and row["auto_reconnect"]
+            and row["desired_state"] == "connected"
+        )
 
     def _schedule_recovery(self, device_id: str, *, immediate: bool = False) -> None:
-        row = self.store.device(device_id)
-        if (
-            self._closing
-            or not row
-            or not row["auto_reconnect"]
-            or row["desired_state"] != "connected"
-        ):
-            return
-        if device_id in self._recoveries:
+        if device_id in self._recoveries or not self._recovery_allowed(device_id):
             return
         task = asyncio.create_task(self._recover(device_id, immediate))
         self._recoveries[device_id] = task
@@ -605,15 +692,18 @@ class AdministrationService:
 
     async def _recover(self, device_id: str, immediate: bool) -> None:
         backoff = self._backoffs.setdefault(device_id, BackoffPolicy())
-        while not self._closing:
-            row = self.store.device(device_id)
-            if not row or row["desired_state"] != "connected" or not row["auto_reconnect"]:
-                return
+        while self._recovery_allowed(device_id):
             if not immediate:
                 await self._sleep(backoff.next_delay())
+            if not self._recovery_allowed(device_id):
+                return
             immediate = False
             operation = self._new_operation("reconnect", device_id)
-            await self._execute_connection(operation, device_id, "reconnect", recovering=True)
+            self._recovery_attempts.add(device_id)
+            try:
+                await self._execute_connection(operation, device_id, "reconnect", recovering=True)
+            finally:
+                self._recovery_attempts.remove(device_id)
             if operation["status"] == "succeeded":
                 return
 
@@ -643,7 +733,6 @@ class AdministrationService:
         failures = 0
         last_valid = self._clock()
         stable_since = last_valid
-        last_observed = self.telemetry.observed_at(device_id)
         while self._connected_device == device_id:
             await self._sleep(self.poll_interval)
             if self._connected_device != device_id:
@@ -654,16 +743,7 @@ class AdministrationService:
             except Exception:
                 failures += 1
             else:
-                await self.telemetry.record(device_id, snapshot)
-                fresh = (
-                    utc_now() - snapshot.observed_at
-                ).total_seconds() < self.telemetry.stale_after.total_seconds()
-                if (
-                    fresh
-                    and any(probe.available for probe in snapshot.probes)
-                    and (last_observed is None or snapshot.observed_at > last_observed)
-                ):
-                    last_observed = snapshot.observed_at
+                if await self.telemetry.record(device_id, snapshot):
                     failures = 0
                     last_valid = self._clock()
                     self.store.update_device(device_id, {"observed_state": "polling"})

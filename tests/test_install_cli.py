@@ -97,7 +97,7 @@ def test_fresh_install_delegates_fixed_commands_and_warns_about_one_time_token(
             CommandResult(0, "Powered: yes"),
             CommandResult(0, "active"),
             CommandResult(0, "Powered: yes"),
-            CommandResult(0, "1.0.0"),
+            CommandResult(0, "1.1.0"),
         ]
     )
     monkeypatch.setattr("pitblu_core.install_cli.platform_checks", lambda: [])

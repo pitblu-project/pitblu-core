@@ -4,8 +4,8 @@ For a complete client-development handoff, see the
 [frontend and AI integration guide](frontend-integration.md), including request and
 response shapes, workflows, browser constraints and current implementation caveats.
 
-The v1.0.0 release provides administration and current readings over REST.
-Live events use [SSE](sse.md); optional broker telemetry uses [MQTT](mqtt.md).
+Use REST for administration and current readings in v1.1.0.
+Live events use [SSE](sse.md), and optional broker telemetry uses [MQTT](mqtt.md).
 OpenAPI and interactive documentation are generated at `/openapi.json` and
 `/docs`. The package default listens only on `127.0.0.1:8080`.
 
@@ -56,8 +56,17 @@ operation. A conflicting pending control returns HTTP 409. Scan, connect, read a
 share an adapter lock. Another registered device cannot acquire an already-owned adapter.
 
 Registrations store protected hardware identity separately from public fields.
-Automatic recovery never guesses identity from an advertised name. Registered
-desired state and automatic-reconnection preference determine startup recovery. The current service restores one adapter owner at a time.
+Automatic recovery matches that identity and restores one adapter owner at a time.
+Disabling `automaticReconnection` cancels a waiting retry. An attempt already in progress
+can finish, and an established link stays connected. Manual operations take precedence.
+
+`connect` can reuse the current link when the requested thermometer already has a running
+poller. When polling has stopped, Connect must restore sampling before reporting success.
+`disconnect` persists the requested disconnected state and stops polling and automatic recovery.
+If physical release fails, the operation fails with a safe error and the observed state remains
+degraded while the adapter reports a connected link. The device retains ownership so release
+can be retried. `DELETE` also waits for release and returns HTTP 409 if release fails, leaving the
+registration in place.
 
 ## Thermometer heartbeat
 
@@ -66,8 +75,10 @@ Device list and detail representations include `heartbeat`. Its fields are `stat
 `lastSuccessfulCommunicationAt`, Boolean `fresh`, numeric `staleAfterSeconds`, positive
 session-scoped `sequence`, nullable `source` (`physical` or `simulated`), and `sessionId`.
 The timestamp advances only for validated initialisation, probe reads (including a valid
-not-inserted response), or battery reads. It resets to null after process restart; heartbeat
-state is not persisted. Age is derived by clients rather than serialized.
+not-inserted response), or battery reads. Process restart clears the timestamp and starts a
+new session. Deleting a device clears its old heartbeat evidence, and re-registration under
+the same public ID keeps its sequence high-water mark for that session. Clients derive age
+from the timestamp.
 
 Reconnect remains asynchronous. HTTP 202 confirms acceptance only: poll the returned operation,
 then refetch the device and inspect heartbeat. Reconnect uses the existing connection state
@@ -82,5 +93,11 @@ See the [SSE guide](sse.md) for framing, event types, heartbeat comments,
 reconnection and snapshot reconciliation. MQTT carries a different, flattened
 payload; see the [MQTT guide](mqtt.md) before writing a subscriber.
 
-After the stale threshold, probe and battery resources keep their last observation metadata but
-return `fresh: false`; stale temperatures and battery percentages are returned as `null`.
+Each probe's `observedAt` reflects its own read, and its freshness expires independently of
+the other probes. The battery keeps its last read timestamp across probe cycles. A successful
+cached result stays fresh while snapshots continue. A failed battery read or a snapshot gap
+invalidates the battery result. Stale resources keep their observation metadata, report
+`fresh: false`, and return `null` for the numeric value.
+Out-of-range V202 temperatures are unavailable with `errorCode: "temperature_out_of_range"`
+and produce no temperature events. The recognised unplugged response still reports
+`present: false`.

@@ -2,7 +2,7 @@
 
 ## Supported deployment
 
-The published v1.0.0 release is intended for loopback or an explicitly trusted
+pitblu-core v1.1.0 is intended for loopback or an explicitly trusted
 LAN. Do not expose HTTP or the MQTT broker directly to the internet. There is
 no built-in HTTPS, end-user account system or safety alarm. Use host and network
 controls; API rate and body limits do not cover every resource or failure mode.
@@ -18,6 +18,8 @@ may contain MQTT credentials; handle them as secrets.
   not close an already-admitted [SSE stream](docs/sse.md); close existing
   streams when rotating it. Only `/health` is unconditionally public when
   authentication is enabled.
+- The guided configuration client connects directly to IPv4 loopback with
+  environment proxies disabled. It rejects redirects before forwarding any request.
 - Treat Bluetooth advertisements and client input as untrusted. A powered
   controller, healthy process or successful readiness check does not prove
   fresh physical readings. Check device heartbeat, freshness and probe source

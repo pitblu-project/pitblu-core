@@ -1,3 +1,5 @@
+import json
+from pathlib import Path
 from typing import Any, cast
 
 from fastapi import FastAPI
@@ -5,7 +7,9 @@ from fastapi.testclient import TestClient
 
 from pitblu_core.adapters.simulated import SimulatedIGrillAdapter
 from pitblu_core.api import create_app
+from pitblu_core.auth import AdministratorTokens
 from pitblu_core.configuration import ConfigurationManager
+from pitblu_core.deployment import startup_configuration
 from pitblu_core.models import utc_now
 from pitblu_core.storage import AdministrativeStore
 
@@ -172,6 +176,97 @@ def test_configuration_concurrency_validation_and_secret_redaction() -> None:
         assert rejected.status_code == 422
         assert echoed_secret not in rejected.text
     store.close()
+
+
+def test_managed_api_rejects_disabling_authentication_and_remains_startable(
+    tmp_path: Path,
+) -> None:
+    database = tmp_path / "managed.sqlite3"
+    store = AdministrativeStore(database)
+    token = AdministratorTokens(store).bootstrap()
+    environment = {"PITBLU_MANAGED": "true", "PITBLU_AUTH__MODE": "token"}
+    configuration = startup_configuration(store, environment)
+    configuration.update({"server.port": 8091}, expected_version=configuration.version)
+    state = store.config_state()
+    headers = {"Authorization": f"Bearer {token}"}
+    app = create_app(adapter=SimulatedIGrillAdapter(), store=store, configuration=configuration)
+    try:
+        with TestClient(app, headers=headers) as api:
+            before = api.get("/api/v1/config")
+            assert before.status_code == 200
+            mode = before.json()["settings"]["auth.mode"]
+            assert mode["allowed"] == ["token"]
+            assert mode["editable"] is False
+            assert mode["value"] == "token"
+            assert api.get("/api/v1/config/schema").json()["settings"]["auth.mode"] == mode
+
+            payload = {"values": {"auth.mode": "disabled", "server.port": 8092}}
+            version = before.headers["etag"]
+            for rejected in (
+                api.post("/api/v1/config/validate", json=payload),
+                api.patch("/api/v1/config", headers={"If-Match": version}, json=payload),
+            ):
+                assert rejected.status_code == 422
+                assert rejected.json()["error"]["code"] == "validation_error"
+                assert "managed service requires token authentication" in rejected.text
+            after = api.get("/api/v1/config")
+            assert after.headers["etag"] == version
+            assert after.json() == before.json()
+            assert store.config_state() == state
+    finally:
+        store.close()
+
+    reopened = AdministrativeStore(database)
+    try:
+        startup = startup_configuration(reopened, environment)
+        assert startup.config.auth.mode == "token"
+        assert startup.config.server.bind == "127.0.0.1"
+        assert startup.config.server.port == 8091
+        assert reopened.config_state() == state
+    finally:
+        reopened.close()
+
+
+def test_configuration_patch_returns_and_persists_canonical_values() -> None:
+    environment = {"PITBLU_MQTT__HOST": "broker.local", "PITBLU_MQTT__ENABLED": "true"}
+    store = AdministrativeStore()
+    configuration = ConfigurationManager(store, environ=environment)
+    configuration.update({"mqtt.enabled": False}, expected_version=1)
+    app = create_app(adapter=SimulatedIGrillAdapter(), store=store, configuration=configuration)
+    values = {"mqtt.enabled": "false", "mqtt.port": "1884", "polling.probe_interval": "7.5"}
+    expected = {"mqtt.enabled": False, "mqtt.port": 1884, "polling.probe_interval": 7.5}
+    try:
+        with TestClient(app) as api:
+            path = "/api/v1/config"
+            before = api.get(path)
+            result = api.post(f"{path}/validate", json={"values": values})
+            assert result.json() == {"valid": True}
+            assert api.get(path).headers["etag"] == before.headers["etag"]
+
+            updated = api.patch(
+                path, headers={"If-Match": before.headers["etag"]}, json={"values": values}
+            )
+            assert updated.status_code == 200
+            settings = api.get(path).json()["settings"]
+            assert settings == updated.json()["settings"]
+            for key, value in expected.items():
+                assert settings[key]["value"] == value
+                assert type(settings[key]["value"]) is type(value)
+                assert settings[key]["type"] == type(value).__name__
+                assert settings[key]["source"] == "persisted_override"
+            assert settings["mqtt.host"]["source"] == "environment"
+            assert settings["mqtt.host"]["value"] == "broker.local"
+            assert {key: json.loads(value) for key, value in store.config_state()[1].items()} == (
+                expected
+            )
+
+        reloaded = ConfigurationManager(store, environ=environment)
+        assert reloaded.describe()["settings"] == settings
+        assert reloaded.config.mqtt.enabled is False
+        assert reloaded.config.mqtt.port == 1884
+        assert reloaded.config.polling.probe_interval == 7.5
+    finally:
+        store.close()
 
 
 def test_openapi_contains_the_v03_contract() -> None:

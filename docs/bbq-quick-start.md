@@ -1,6 +1,6 @@
 # Quick start for a cook
 
-This guide is for v1.0.0. Pitblu-core itself has no phone dashboard. Start
+This guide is for v1.1.0. Pitblu-core itself has no phone dashboard. Start
 with [the plain-English overview](bbq-overview.md) if you are new to the
 project.
 

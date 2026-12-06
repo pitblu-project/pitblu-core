@@ -5,7 +5,7 @@ Use `pitblu-core-config` for supported local terminal configuration and
 the safe workflow. The [frontend integration guide](frontend-integration.md) lists every setting and
 explains configuration-editor workflows and saved-versus-running behaviour.
 
-The v1.0.0 release exposes typed application settings through REST. Precedence is:
+The REST API exposes typed application settings. Precedence is:
 
 1. package default;
 2. optional YAML startup file;
@@ -49,18 +49,28 @@ validated before persisted overrides are replaced in one SQLite transaction. A s
 returns HTTP 409 and changes nothing. `POST /api/v1/config/validate` performs the same whole-model
 validation without persisting.
 
+Values accepted through model coercion are exposed and stored using the setting's canonical type.
+For example, `"false"` for `mqtt.enabled` becomes Boolean `false`, and `"1884"` for `mqtt.port`
+becomes integer `1884`. The REST view and terminal defaults use those same types on reload.
+Normalisation preserves layer precedence and source metadata. The API persists override keys only.
+Older stored values use canonical types on read and are rewritten on the next successful
+configuration update.
+
 `mqtt.password` is currently the only allowed secret name. Its responses contain only name,
 configured state and change time. The value is write-only. Administrator tokens are separate:
 only a salted scrypt hash is stored, and rotation returns a replacement plaintext token once.
 
-Authentication may be disabled only with the loopback bind. Before changing `auth.mode` to `token`,
-rotate an administrator token while still on the safe loopback connection. A configuration update
-cannot enable token mode without a stored token hash.
+Unmanaged installations may disable authentication only when bound to loopback. Rotate an
+administrator token over loopback before changing an unmanaged installation to token mode.
+Managed startup and both REST validation paths require `auth.mode=token`. Managed metadata
+reports `editable: false` and `allowed: ["token"]` for this setting. Validation and PATCH return
+HTTP 422 for an attempt to disable it and preserve the current ETag and persisted overrides.
 
 `PITBLU_DATABASE_PATH` is a deployment-level startup override rather than an application setting.
 The development default is `pitblu-core.sqlite3` in the working directory. The native
 installer sets the production path under `/var/lib/pitblu-core/` with restricted permissions.
 
-Physical battery acquisition follows its interval and preserves cached observation timestamps.
+Physical battery acquisition follows its interval after both success and failure. Cached readings
+keep their original observation timestamps, and reconnecting triggers an immediate new attempt.
 Saved settings can differ from workers' startup values until restart. See the
 frontend guide for metadata limitations and saved-versus-running behaviour.
