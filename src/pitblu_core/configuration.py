@@ -11,6 +11,7 @@ from typing import Any, Literal
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from pitblu_core.auth import AdministratorTokens
 from pitblu_core.storage import AdministrativeStore
 
 
@@ -19,7 +20,7 @@ class ConfigurationValueError(ValueError):
 
 
 class _Section(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", validate_default=True)
 
 
 class ServerConfig(_Section):
@@ -197,6 +198,7 @@ class ConfigurationManager:
                 raise ConfigurationValueError("configuration YAML must contain an object")
             self._apply_layer(_flatten(loaded), "yaml")
         environment = os.environ if environ is None else environ
+        self._managed = environment.get("PITBLU_MANAGED") == "true"
         env_values = {
             key.removeprefix("PITBLU_").lower().replace("__", "."): yaml.safe_load(value)
             for key, value in environment.items()
@@ -205,9 +207,11 @@ class ConfigurationManager:
         }
         self._apply_layer(env_values, "environment")
         self._version, persisted = store.config_state()
-        self._persisted = {key: json.loads(value) for key, value in persisted.items()}
-        self._apply_layer(self._persisted, "persisted_override")
-        self._config = AppConfig.model_validate(_inflate(self._values))
+        self._apply_layer(
+            {key: json.loads(value) for key, value in persisted.items()}, "persisted_override"
+        )
+        self._config = self._validate(self._values)
+        self._values = _flatten(self._config.model_dump())
 
     def _apply_layer(self, values: Mapping[str, Any], source: str) -> None:
         unknown = set(values) - set(self._values)
@@ -226,6 +230,7 @@ class ConfigurationManager:
 
     def describe(self) -> dict[str, Any]:
         defaults = _flatten(AppConfig().model_dump())
+        allowed = _ALLOWED | {"auth.mode": ["token"]} if self._managed else _ALLOWED
         return {
             "version": self._version,
             "settings": {
@@ -237,8 +242,8 @@ class ConfigurationManager:
                     "default": defaults[key],
                     "minimum": _LIMITS.get(key, (None, None))[0],
                     "maximum": _LIMITS.get(key, (None, None))[1],
-                    "allowed": _ALLOWED.get(key),
-                    "editable": True,
+                    "allowed": allowed.get(key),
+                    "editable": not (self._managed and key == "auth.mode"),
                     "sensitive": False,
                     "restartRequired": True,
                 }
@@ -250,16 +255,29 @@ class ConfigurationManager:
         unknown = set(values) - set(self._values)
         if unknown:
             raise ConfigurationValueError(f"unknown configuration setting: {sorted(unknown)[0]}")
-        candidate = self._values | dict(values)
-        return AppConfig.model_validate(_inflate(candidate))
+        return self._validate(self._values | dict(values))
+
+    def _validate(self, values: Mapping[str, Any]) -> AppConfig:
+        candidate = AppConfig.model_validate(_inflate(values))
+        if self._managed:
+            if candidate.auth.mode != "token":
+                raise ConfigurationValueError("managed service requires token authentication")
+            if not AdministratorTokens(self._store).status().configured:
+                raise ConfigurationValueError(
+                    "bootstrap an administrator token before starting the managed service"
+                )
+        return candidate
 
     def update(self, values: Mapping[str, Any], expected_version: int) -> AppConfig:
         candidate = self.validate_patch(values)
-        persisted = self._persisted | dict(values)
-        encoded = {key: json.dumps(value) for key, value in persisted.items()}
+        canonical = _flatten(candidate.model_dump())
+        encoded = {
+            key: json.dumps(canonical[key])
+            for key, source in self._sources.items()
+            if source == "persisted_override" or key in values
+        }
         self._version = self._store.replace_config(encoded, expected_version)
-        self._persisted = persisted
-        self._values.update(values)
+        self._values = canonical
         self._sources.update(dict.fromkeys(values, "persisted_override"))
         self._config = candidate
         return candidate

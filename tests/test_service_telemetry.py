@@ -4,6 +4,7 @@ import pytest
 
 from pitblu_core.adapters.simulated import SimulatedIGrillAdapter
 from pitblu_core.events import EventBus, EventType
+from pitblu_core.models import utc_now
 from pitblu_core.service import AdministrationService
 from pitblu_core.storage import AdministrativeStore
 from pitblu_core.telemetry import TelemetryState
@@ -11,7 +12,7 @@ from pitblu_core.telemetry import TelemetryState
 
 def test_service_polling_records_a_subsequent_snapshot(monkeypatch: pytest.MonkeyPatch) -> None:
     async def exercise() -> None:
-        adapter = SimulatedIGrillAdapter()
+        adapter = SimulatedIGrillAdapter(clock=utc_now)
         candidate = (await adapter.discover(1))[0]
         await adapter.connect(candidate)
         bus = EventBus()

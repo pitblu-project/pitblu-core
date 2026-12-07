@@ -3,6 +3,7 @@ import pytest
 from pitblu_core.protocol import (
     UNPLUGGED_PROBE,
     ProtocolError,
+    TemperatureOutOfRangeError,
     TemperatureUnit,
     decode_battery_percent,
     decode_probe_temperature_c,
@@ -15,6 +16,8 @@ from pitblu_core.protocol import (
     [
         (bytes.fromhex("1900"), 25.0),
         (bytes.fromhex("140080"), 20.0),
+        (bytes.fromhex("000080"), 0.0),
+        (bytes.fromhex("2c0180"), 300.0),
         (UNPLUGGED_PROBE.to_bytes(2, "little") + b"\x80", None),
     ],
 )
@@ -25,6 +28,12 @@ def test_decode_probe_temperature(payload: bytes, expected: float | None) -> Non
 @pytest.mark.parametrize("payload", [b"", b"\x01"])
 def test_decode_probe_temperature_rejects_wrong_length(payload: bytes) -> None:
     with pytest.raises(ProtocolError):
+        decode_probe_temperature_c(payload)
+
+
+@pytest.mark.parametrize("payload", [bytes.fromhex("2d0180"), bytes.fromhex("ffff80")])
+def test_decode_probe_temperature_rejects_unverified_values(payload: bytes) -> None:
+    with pytest.raises(TemperatureOutOfRangeError, match="outside the verified range"):
         decode_probe_temperature_c(payload)
 
 

@@ -6,10 +6,11 @@ import json
 import time
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
+from email.message import Message
 from typing import Any
 from urllib.error import HTTPError, URLError
 from urllib.parse import quote
-from urllib.request import Request, urlopen
+from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 
 
 @dataclass(frozen=True, slots=True)
@@ -30,6 +31,13 @@ class ApiError(RuntimeError):
         self.code = code
 
 
+class _RejectRedirects(HTTPRedirectHandler):
+    def redirect_request(
+        self, req: Request, fp: Any, code: int, msg: str, headers: Message, newurl: str
+    ) -> None:
+        return None
+
+
 class ApiClient:
     """Call only the service bound to this machine's IPv4 loopback interface."""
 
@@ -39,7 +47,7 @@ class ApiClient:
         port: int = 8080,
         token: str | None = None,
         timeout: float = 10.0,
-        opener: Callable[..., Any] = urlopen,
+        opener: Callable[..., Any] | None = None,
         sleep: Callable[[float], None] = time.sleep,
     ) -> None:
         if not 1 <= port <= 65535:
@@ -47,7 +55,9 @@ class ApiClient:
         self._base_url = f"http://127.0.0.1:{port}"
         self._token = token
         self._timeout = timeout
-        self._opener = opener
+        self._opener = (
+            build_opener(ProxyHandler({}), _RejectRedirects()).open if opener is None else opener
+        )
         self._sleep = sleep
 
     def request(
@@ -77,7 +87,12 @@ class ApiClient:
                 data: Any = json.loads(raw) if raw else None
                 return ApiResponse(response.status, data, response.headers.get("ETag"))
         except HTTPError as exc:
-            raise self._http_error(exc) from None
+            with exc:
+                if 300 <= exc.code < 400:
+                    raise ApiError(
+                        "The local service returned a redirect", status=exc.code
+                    ) from None
+                raise self._http_error(exc) from None
         except (URLError, TimeoutError, OSError) as exc:
             reason = getattr(exc, "reason", None)
             message = "The local pitblu-core service could not be reached"

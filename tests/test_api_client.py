@@ -2,13 +2,103 @@ from __future__ import annotations
 
 import io
 import json
+from collections.abc import Iterator
+from contextlib import contextmanager
 from email.message import Message
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from threading import Thread
 from urllib.error import HTTPError, URLError
 from urllib.request import Request
 
 import pytest
 
 from pitblu_core.api_client import ApiClient, ApiError
+
+
+@contextmanager
+def recording_endpoint(
+    status: int = 200, location: str | None = None
+) -> Iterator[tuple[int, list[tuple[str, str | None, bytes]]]]:
+    requests: list[tuple[str, str | None, bytes]] = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def record(self) -> None:
+            body = self.rfile.read(int(self.headers.get("Content-Length", "0")))
+            requests.append((self.path, self.headers.get("Authorization"), body))
+            self.send_response(status)
+            if location is not None:
+                self.send_header("Location", location)
+            self.end_headers()
+            self.wfile.write(b"{}")
+
+        do_GET = record
+        do_POST = record
+        do_PUT = record
+
+    with HTTPServer(("127.0.0.1", 0), Handler) as server:
+        thread = Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01})
+        thread.start()
+        try:
+            yield server.server_port, requests
+        finally:
+            server.shutdown()
+            thread.join()
+
+
+def test_default_transport_ignores_environment_proxy(monkeypatch: pytest.MonkeyPatch) -> None:
+    with (
+        recording_endpoint() as (proxy_port, proxy_requests),
+        recording_endpoint() as (
+            gateway_port,
+            gateway_requests,
+        ),
+    ):
+        monkeypatch.delenv("NO_PROXY", raising=False)
+        monkeypatch.delenv("no_proxy", raising=False)
+        proxy = f"http://127.0.0.1:{proxy_port}"
+        monkeypatch.setenv("http_proxy", proxy)
+        monkeypatch.setenv("HTTP_PROXY", proxy)
+
+        response = ApiClient(port=gateway_port, token="synthetic-token").put(
+            "/api/v1/config/secrets/mqtt.password", {"value": "synthetic-password"}
+        )
+
+    assert response.status == 200
+    assert gateway_requests == [
+        (
+            "/api/v1/config/secrets/mqtt.password",
+            "Bearer synthetic-token",
+            b'{"value": "synthetic-password"}',
+        )
+    ]
+    assert proxy_requests == []
+
+
+@pytest.mark.parametrize(
+    ("status", "method"), [(302, "GET"), (303, "POST"), (307, "PUT"), (308, "PUT")]
+)
+def test_default_transport_rejects_redirects_without_forwarding_credentials(
+    status: int, method: str
+) -> None:
+    with (
+        recording_endpoint() as (destination_port, destination_requests),
+        recording_endpoint(status, f"http://127.0.0.1:{destination_port}/destination") as (
+            gateway_port,
+            gateway_requests,
+        ),
+    ):
+        body = {"value": "synthetic-password"} if method != "GET" else None
+        with pytest.raises(ApiError, match="returned a redirect") as raised:
+            ApiClient(port=gateway_port, token="synthetic-token").request(
+                method, "/api/v1/config/secrets/mqtt.password", body=body
+            )
+
+    assert raised.value.status == status
+    expected_body = json.dumps(body).encode() if body else b""
+    assert gateway_requests == [
+        ("/api/v1/config/secrets/mqtt.password", "Bearer synthetic-token", expected_body)
+    ]
+    assert destination_requests == []
 
 
 class FakeResponse:

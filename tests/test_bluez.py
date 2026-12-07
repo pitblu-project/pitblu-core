@@ -69,6 +69,21 @@ def test_release_failure_is_safe(monkeypatch: pytest.MonkeyPatch) -> None:
     assert IDENTITY not in str(error.value)
 
 
+def test_disconnect_confirmation_requires_explicit_bluez_status(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    responses = [b"Connected: no\n", b"Connected: yes\n", b"", b"Name: Test\n"]
+
+    async def command(action: str, identity: str) -> bytes:
+        return responses.pop(0)
+
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.setattr(bluez, "_command", command)
+    assert asyncio.run(bluez.release_registered_connection(IDENTITY, confirm_disconnected=True))
+    with pytest.raises(AdapterError, match="could not be released"):
+        asyncio.run(bluez.release_registered_connection(IDENTITY, confirm_disconnected=True))
+
+
 def test_subprocess_is_bounded_and_killed_on_cancellation(monkeypatch: pytest.MonkeyPatch) -> None:
     class Process:
         returncode: int | None = None

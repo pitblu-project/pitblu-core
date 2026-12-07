@@ -7,7 +7,7 @@ availability reuses sequence values and must not use device-telemetry deduplicat
 For normal terminal setup, run `pitblu-core-config mqtt`; it validates the same settings described
 below and keeps the password on a hidden, write-only path.
 
-The v1.0.0 release publishes telemetry to MQTT when `mqtt.enabled` is true. MQTT is a read-only data
+The service publishes telemetry to MQTT when `mqtt.enabled` is true. MQTT is a read-only data
 plane: the service does not subscribe to or accept administrative commands. The default broker is
 local, but host, port, TLS, username and base topic are configurable. The password is managed only
 through the write-only secret API.
@@ -53,7 +53,9 @@ unavailable state.
 
 The Last Will payload is prepared before connecting. Its `observedAt` is therefore the preparation
 time, not the eventual disconnect time. Consumers should record their own receipt time for failure
-detection. Device sequence counters are scoped to the running process and topic; they reset on restart.
+detection. Device sequence counters span the lifetime of a topic in the running process,
+including deletion and re-registration with the same public device ID. Restart creates a new
+session and resets the counters.
 
 Publisher failures enter retry backoff using base delays of 2, 4, 8, 15, 30 and 60 seconds with
 20 per cent jitter. Backoff resets after a stable connection, not after every connection attempt.
@@ -62,18 +64,22 @@ Publisher failures enter retry backoff using base delays of 2, 4, 8, 15, 30 and 
 An idle connection is checked by the configured availability heartbeat; loss can be detected on
 the next publish, including that heartbeat. Broker delivery remains part of manual acceptance.
 
-On reconnection the publisher restores the latest retained device, connection, battery and probe
-state. It does not replay temperature history. Normal shutdown flushes current offline state and
-publishes service unavailability with a current timestamp. Last Will timestamps still represent
-preparation time. Every process has a `sessionId`, shared by its SSE and MQTT telemetry; consumers
-should combine it with topic and sequence when identifying samples across process restarts.
+On connection or after its bounded queue overflows, the publisher reconciles the latest retained
+device availability, connection, heartbeat, battery and probe availability. Overflow drops the
+lagged batch, including transient temperatures, and reconciliation can complete over the same
+broker connection. The service caches one event per retained stream, including a deleted
+device's final offline state for the current process session. REST remains the authority for
+which device IDs are registered. Normal shutdown flushes current offline state and publishes
+service unavailability. Every process has a `sessionId` shared by SSE and MQTT telemetry.
+Combine it with topic and sequence when identifying samples across process restarts.
 
-Temperatures are deliberately not retained. Current state is available through REST, and an active
-subscriber receives subsequent readings at the configured probe polling interval. When no fresh
-snapshot arrives before `polling.stale_after`, device and probe availability events report
-`available: false` with reason `stale`; REST suppresses the old numeric values.
-The retained battery state is also invalidated with a null percentage. Explicit disconnect
-invalidates available state immediately.
+Temperature messages are transient. Their `observedAt` is the completion time of the individual
+probe read. Each probe's retained availability becomes false when its own measurement ages past
+`polling.stale_after`, and REST suppresses the old value. Invalid measurements report unavailable
+with `errorCode: "temperature_out_of_range"` for values outside the supported decoder range.
+Battery messages keep the battery read timestamp. The cached value stays available while
+snapshots continue and becomes unavailable after a failed read or a snapshot gap. Explicit
+disconnect invalidates current readings.
 
 ## Thermometer heartbeat topic
 

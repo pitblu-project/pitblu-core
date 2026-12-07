@@ -1,8 +1,7 @@
 # pitblu-core integration contract for pitblu-app
 
-Contract: **v1.0.0**. A four-probe display comparison and twelve-hour soak
-passed on the target Pi. Other physical checks were waived for publication;
-the stable tag has not yet been smoke-tested on the Pi. See [release status](release-status.md).
+Contract baseline is **v1.1.0**. See [release status](release-status.md) for the
+validation of this version and links to earlier physical test records.
 
 ## 1. Purpose and architecture
 
@@ -159,16 +158,20 @@ Registration with `connect=true` returns `{device,operation}`; without it, the
 response is the device object directly. Registration can succeed before connection
 fails. After a lost response or conflict, list devices before trying again.
 
-The implementation currently owns one active adapter/device at a time, even though
-the registry is a collection. Switching devices requires disconnecting the current
-owner. Simultaneous multi-thermometer polling is not supported.
+The registry supports multiple devices with one active adapter owner. A connection
+attempt takes ownership before its first snapshot. Switching devices requires confirmed
+release of the current owner's link.
 
 Device PATCH preserves an omitted `friendlyName`; explicit null clears it.
 An empty patch returns the known device unchanged. Identity selection requires
 disconnection and a fresh discovery result; do not silently rebind hardware.
-Changing automatic reconnection is not equivalent to a connect/disconnect command.
+Disabling automatic reconnection cancels a waiting retry. An automatic attempt already
+underway can finish, and a healthy link remains connected.
 
-Explicit disconnect persists desired state `disconnected` and cancels recovery.
+Explicit disconnect persists desired state `disconnected`, stops polling and cancels recovery.
+If release fails, the operation fails, a connected adapter is reported as degraded, and the
+device keeps ownership for a retry. Deleting that device also requires confirmed release.
+A failed delete returns a state conflict and the registration remains available to retry.
 Automatic recovery on startup requires both desired state `connected` and automatic
 reconnection enabled. Desired state expresses user intent; observed state describes
 the current outcome. Render them separately. The state vocabulary includes
@@ -196,9 +199,10 @@ it is not evidence of a working probe. Poll its resource with a bounded deadline
 and modest interval (for example one second), then refresh device and telemetry.
 SSE operation events can accelerate refresh but cannot replace reconciliation.
 
-An identical pending connection action returns the existing operation; conflicting
-pending actions return 409. Repeated connect/disconnect is idempotent in resulting
-state, not necessarily operation ID. Concurrent scan requests share a pending scan.
+An identical pending connection action returns the existing operation. Conflicting pending
+actions return HTTP 409. Connect restores sampling when BLE remains connected but the poller
+stopped. Repeated connect/disconnect requests converge on the same state but can produce
+different operation IDs. Concurrent scan requests share a pending scan.
 There is no arbitrary idempotency-key contract. Do not blindly retry registration,
 token rotation or other mutations after an uncertain response.
 
@@ -238,11 +242,12 @@ report `available=true`, `present=false`, `fresh=true`, `temperatureC=null`.
 Display a numeric probe value only when available, present, fresh and non-null.
 Zero is a valid numeric value; never use truthiness to test temperature availability.
 
-When stale, REST suppresses numeric temperature and battery values, retains their
-last observation metadata, and marks freshness/availability false. Probe errorCode
-is then `stale`. Explicit disconnect also invalidates readings. Keep any last-known
-value only as visibly historical in your application's state, never as live data.
-Allow unknown error codes without crashing. Always mark simulated data prominently.
+Each probe's observation time reflects its own read and ages independently. Battery status
+keeps its own observation time across cycles. When stale, REST suppresses the numeric value,
+retains the observation metadata, and marks freshness and availability false. Stale probes report
+`errorCode: "stale"`; out-of-range probe readings are unavailable and report
+`errorCode: "temperature_out_of_range"`. Explicit disconnect also invalidates readings.
+Keep last-known values visibly historical, allow unknown error codes, and label simulated data.
 
 Status returns `status`, `version`, `time`, `sessionId`, `mqtt`, `deviceRuntime`.
 MQTT disabled is `{"state":"disabled"}`; otherwise fields are `state`, cumulative
@@ -284,7 +289,7 @@ sequence, source, deviceId, probe and data. Non-applicable deviceId/probe can be
 | `device.connection` | `state`. |
 | `thermometer.heartbeat` | `status`, nullable `lastSuccessfulCommunicationAt`, `fresh`, `staleAfterSeconds`. This is device communication, not an idle SSE comment. |
 | `device.battery` | `available`, `percentage`, optional `reason`. |
-| `probe.availability` | `available`, `present`, optional `reason`. |
+| `probe.availability` | `available`, `present`, optional `reason` or `errorCode`. |
 | `probe.temperature` | `temperatureC`. |
 | `operation.state` | `operationId`, `kind`, `status`, `errorCode`. |
 | `configuration.changed` | Configuration `version` and changed `settings` names, no values or secrets. |
@@ -299,7 +304,8 @@ fetching REST snapshots, reconcile by resource/observation time, then continue l
 There is no atomic cross-resource snapshot or cross-transport sequence contract;
 periodically reconcile from REST and refetch on uncertainty. If the stream closes,
 mark the connection interrupted, reconnect with capped backoff, and refresh REST.
-Treat a new sessionId as a process restart, not a continuation of old counters.
+Treat a new sessionId as a process restart with new counters. A device re-registered
+under the same ID in the current session retains its counters.
 An idle `: heartbeat` comment is transport activity, not a fresh probe sample.
 Do not expect a final offline SSE event: streams close before full service shutdown.
 
@@ -316,7 +322,7 @@ version are independent. Subscribe with QoS 1 for the gateway's QoS 1 publicatio
 | `B/v1/devices/{deviceId}/connection` | Yes | `state` |
 | `B/v1/devices/{deviceId}/heartbeat` | Yes | `status`, nullable `lastSuccessfulCommunicationAt`, `fresh`, `staleAfterSeconds` |
 | `B/v1/devices/{deviceId}/battery` | Yes | `available`, `percentage`, optional `reason` |
-| `B/v1/devices/{deviceId}/probes/{probe}/availability` | Yes | `available`, `present`, optional `reason` |
+| `B/v1/devices/{deviceId}/probes/{probe}/availability` | Yes | `available`, `present`, optional `reason` or `errorCode` |
 | `B/v1/devices/{deviceId}/probes/{probe}/temperature` | No | `temperatureC` |
 
 Every JSON payload includes `schemaVersion:1`, `observedAt`, `sequence`, `source`,
@@ -332,9 +338,10 @@ Useful subscriptions: `B/v1/devices/+/probes/+/temperature` for temperatures,
 `B/v1/#` for the whole telemetry tree. There is no wildcard API administration.
 Use separate base topics for separate gateway instances and tests to avoid collisions.
 
-QoS 1 allows duplicates. For device telemetry, scope ordering/deduplication by
-gateway, sessionId and full topic, then sequence. Do not compare counters across
-topics or between REST and MQTT. Service availability is an important exception:
+QoS 1 allows duplicates. For device telemetry, scope ordering and deduplication by
+gateway, sessionId and full topic, then sequence. Deleting and re-registering the same
+public device ID in one session preserves topic high-water marks. Compare sequences
+only within a topic and transport. Service availability has its own rule:
 online heartbeats/reconnections reuse sequence 1 and offline messages use sequence 2
 within a session. A subscriber must not discard a later online state just because
 its sequence is less than a previous offline state; process service-state arrivals
@@ -342,17 +349,17 @@ and maintain receipt time. Event operation sequences are also not global counter
 
 Retained means broker-cached state, not necessarily fresh or currently connected.
 Combine service availability, device/probe availability, source, session and local
-receipt/freshness timers. On broker reconnect, the publisher replays latest retained
-state but never historical temperatures. Newly subscribed clients can use REST for
-initial readings and wait for subsequent non-retained temperature publications.
-No temperature is sent for an absent/invalid probe; availability must clear the UI.
+receipt/freshness timers. On broker reconnect or after its bounded queue overflows, the
+publisher reconciles retained state and discards lagged temperatures. Newly subscribed clients
+can use REST for initial readings and wait for subsequent non-retained temperature messages.
+Availability clears the displayed value for an absent or invalid probe.
 
 The Last Will timestamp is prepared at connection time, not crash time. Record
 receipt time to detect loss. Normal shutdown publishes current offline availability.
-Broker-loss detection may wait until a publish/idle heartbeat; do not promise instant
-failure detection. Retained messages for deleted devices or old base topics are not
-purged automatically: use REST registration as the authority for what is managed,
-not the presence of an old broker topic. Broker cleanup is an operator concern.
+Broker-loss detection may wait until a publish or idle heartbeat. During a process session,
+the publisher can reconcile a deleted device's final offline state. Broker-retained topics
+can outlive registrations and base-topic changes. Use REST as the authority for what is
+currently registered. Broker cleanup is an operator concern.
 
 ## 9. Configuration editor and secrets
 
@@ -369,7 +376,7 @@ means strictly greater than zero. Validate through the API, not metadata alone.
 | `server.bind` | `127.0.0.1` | `127.0.0.1` or `0.0.0.0`; LAN requires token mode. |
 | `server.port` | 8080 | Integer 1..65535. |
 | `server.cors_origins` | `[]` | Array of explicitly authorised browser origins. |
-| `auth.mode` | `disabled` | disabled/token; managed installation requires token. |
+| `auth.mode` | `disabled` | Unmanaged loopback accepts `disabled` or `token`. Managed metadata reports `editable: false` and `allowed: ["token"]`. |
 | `bluetooth.scan_duration` | 5 | Seconds, >0..60. |
 | `bluetooth.missing_scan_interval` | 15 | Seconds, >0..3600. |
 | `bluetooth.connected_scan_interval` | 60 | Seconds, >0..3600. |
@@ -408,6 +415,11 @@ do not report them as applied to the running hardware merely because GET reflect
 the new value. No REST endpoint restarts the service and there is no active-versus-
 pending diff endpoint. Coordinate restart with an operator, never during an active
 cook without their approval. Changing bind/port/authentication can affect reachability.
+
+Accepted values are returned as canonical setting types even when submitted as strings.
+For example, `"false"` becomes Boolean `false` and `"1884"` becomes integer `1884`.
+The configuration response keeps the setting's source. Both configuration validation
+and PATCH reject disabling authentication on managed deployments with HTTP 422.
 
 Example transaction:
 
@@ -473,8 +485,8 @@ invalid values are replaced. Retry only safe operations after the indicated dela
 Physical battery acquisition respects its interval; cached values retain their
 actual battery observation time, not the current probe timestamp. MQTT/SSE do not
 republish the cached value as a new acquisition every probe cycle. Failed reads
-invalidate the battery value and retry next cycle; reconnect forces a read.
-Stale device data invalidates numeric values. Simulator output remains test data.
+invalidate the battery value and retry at the next eligible interval. Reconnect forces a read.
+A snapshot gap also invalidates the cached battery reading. Simulator output remains test data.
 
 ## 10. Suggested web application coverage
 

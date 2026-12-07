@@ -44,6 +44,29 @@ class TelemetryEvent(BaseModel):
     data: dict[str, Any]
 
 
+class EventSubscription(asyncio.Queue[TelemetryEvent]):
+    def __init__(self, maxsize: int) -> None:
+        super().__init__(maxsize=maxsize)
+        self._overflowed = False
+
+    def offer(self, event: TelemetryEvent) -> None:
+        if self.full():
+            self.get_nowait()
+            self.task_done()
+            self._overflowed = True
+        self.put_nowait(event)
+
+    def discard_pending_after_overflow(self) -> bool:
+        """Discard the lagged batch so a consumer can resume from current state."""
+        if not self._overflowed:
+            return False
+        self._overflowed = False
+        while not self.empty():
+            self.get_nowait()
+            self.task_done()
+        return True
+
+
 class EventBus:
     def __init__(
         self,
@@ -55,10 +78,11 @@ class EventBus:
         if min(history_size, subscriber_queue_size) < 1:
             raise ValueError("event buffer sizes must be positive")
         self._history: deque[TelemetryEvent] = deque(maxlen=history_size)
-        self._subscribers: set[asyncio.Queue[TelemetryEvent]] = set()
+        self._subscribers: set[EventSubscription] = set()
         self._subscriber_queue_size = subscriber_queue_size
         self.session_id = uuid4().hex
         self._persist = persist
+        # One current or terminal event per retained stream for this session.
         self._latest: dict[tuple[str | None, EventType, int | None], TelemetryEvent] = {}
         self._streams_closed = asyncio.Event()
 
@@ -71,9 +95,7 @@ class EventBus:
             self._latest[(event.device_id, event.type, event.probe)] = event
         self._history.append(event)
         for queue in tuple(self._subscribers):
-            if queue.full():
-                queue.get_nowait()
-            queue.put_nowait(event)
+            queue.offer(event)
 
     def recent(self) -> list[TelemetryEvent]:
         return list(self._history)
@@ -81,12 +103,9 @@ class EventBus:
     def retained_state(self) -> list[TelemetryEvent]:
         return list(self._latest.values())
 
-    def forget_device(self, device_id: str) -> None:
-        self._latest = {key: event for key, event in self._latest.items() if key[0] != device_id}
-
     @asynccontextmanager
-    async def subscribe(self) -> AsyncIterator[asyncio.Queue[TelemetryEvent]]:
-        queue: asyncio.Queue[TelemetryEvent] = asyncio.Queue(self._subscriber_queue_size)
+    async def subscribe(self) -> AsyncIterator[EventSubscription]:
+        queue = EventSubscription(self._subscriber_queue_size)
         self._subscribers.add(queue)
         try:
             yield queue
@@ -118,6 +137,7 @@ class EventBus:
                     yield ": heartbeat\n\n"
                     continue
                 event = pending.result()
+                queue.task_done()
                 payload = event.model_dump_json(by_alias=True)
                 yield f"id: {event.event_id}\nevent: {event.type.value}\ndata: {payload}\n\n"
 

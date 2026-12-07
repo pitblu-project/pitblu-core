@@ -20,7 +20,7 @@ def test_live_clock_handles_delayed_connection_and_stale_recovery() -> None:
         adapter = SimulatedIGrillAdapter(clock=lambda: now)
         now += timedelta(minutes=2)
         await adapter.connect((await adapter.discover(1))[0])
-        state = TelemetryState(EventBus())
+        state = TelemetryState(EventBus(), clock=lambda: now)
         try:
             first = await adapter.read_snapshot()
             assert first.observed_at == now

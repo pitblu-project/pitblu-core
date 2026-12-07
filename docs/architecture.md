@@ -31,8 +31,8 @@ is running the application on any other host that can reach the gateway.
 
 ## Thermometer gateway internals
 
-The remainder of this section describes pitblu-core specifically. Its authoritative target is a native, headless Raspberry Pi gateway with separate control and
-telemetry planes. The v1.0.0 release implements both planes over the shared device boundary.
+pitblu-core runs as a native, headless Raspberry Pi gateway. Its control and telemetry
+planes share a device adapter boundary.
 
 `DeviceAdapter` is the only device-facing boundary. The production and simulated V202 adapters
 both implement asynchronous discovery, connection, disconnection and snapshot reads. Their shared
@@ -45,9 +45,10 @@ adapter is connected. This is continuous supervision, not uninterrupted radio sc
 
 Desired connection state is separate from the observed state. The observed states are discovered,
 connecting, initialising, connected, polling, degraded, backoff, disconnected and unsupported.
-Transitions are validated and repeated connect or disconnect requests are idempotent. The backoff
-policy uses the 2, 4, 8, 15, 30 and 60-second schedule with plus or minus 20 per cent
-jitter. Runtime recovery coordinates retries and stable-connection backoff reset.
+The runtime validates transitions. An ordinary Connect restores a missing poller even when the
+BLE link remains open. A failed disconnect keeps the desired state disconnected and records
+the unresolved link as degraded. The backoff policy uses 2, 4, 8, 15, 30 and 60 seconds with
+plus or minus 20 per cent jitter. A stable connection resets the backoff.
 
 FastAPI owns HTTP transport and generated OpenAPI. An administration service coordinates adapters
 without coupling them to HTTP. SQLite contains registered devices, desired state, configuration
@@ -56,15 +57,17 @@ temperature history. Live snapshots remain in memory.
 
 Configuration precedence is default, YAML, environment and persisted override. A complete
 Pydantic model validates the effective candidate before one SQLite transaction replaces persisted
-overrides. Version ETags provide optimistic concurrency.
+overrides with canonical typed values. Version ETags provide optimistic concurrency. Managed
+startup and REST configuration validation apply the same token authentication requirement.
 
 Authentication is optional only on loopback. Non-loopback binding requires bearer-token mode.
 Only salted scrypt hashes are persisted for administrator tokens; rotation returns plaintext once.
 Write-only integration secrets use dedicated endpoints and never appear in configuration or error
 responses.
 
-Successful snapshots enter `TelemetryState`, which owns current in-memory state and stale
-deadlines. It emits immutable canonical events through a bounded `EventBus`. Recent REST history,
+Successful snapshots enter `TelemetryState`, which owns current in-memory state and per-probe and
+battery freshness. Each acquisition timestamp is separate from the assembled snapshot time.
+It emits immutable canonical events through a bounded `EventBus`. Recent REST history,
 authenticated SSE subscribers and the optional MQTT publisher consume that same event type. Slow
 subscribers have bounded queues and lose their oldest queued event rather than blocking device
 sampling.
@@ -76,14 +79,19 @@ probe freshness; each proves only the next narrower fact. Heartbeat ageing publi
 never initiates recovery. The administration service and connection state machine remain the sole
 automatic-recovery owner. See the [heartbeat contract](thermometer-heartbeat.md).
 
-The MQTT adapter maps canonical events onto the independent `v1` topic contract. All publications
-use QoS 1. Availability, connection and battery state are retained; temperature is not. Service
-availability is protected by a retained Last Will. MQTT is disabled by default and has no command
-subscription path.
+The MQTT adapter maps canonical events onto the independent `v1` topic contract at QoS 1.
+It restores retained state after queue overflow and sends temperatures as transient messages.
+The backlog has a fixed size. The reconciliation cache holds one event per retained stream,
+including final offline state after deletion, and grows with distinct stream identities in
+the process session. Per-topic counters also survive same-session re-registration.
+Service availability uses a retained Last Will. MQTT is disabled by default and carries telemetry only.
 
-The runtime serialises adapter calls and reserves one adapter owner. Registered desired
-connections recover with jittered backoff and protected identity matching. Read failures degrade
-state before sustained failure triggers reconnect. Startup marks interrupted operations and
+The runtime serialises adapter calls and reserves one adapter owner throughout connection and
+initialisation. Registered desired connections recover with jittered backoff and protected
+identity matching. Administrative operations take priority. The service confirms physical
+release before relinquishing ownership. Disabling automatic reconnection cancels a waiting
+attempt. Sustained read failures degrade runtime state and can trigger recovery when enabled.
+Startup marks interrupted operations and
 restores eligible registrations. Operational events, but not telemetry history, are bounded in
 SQLite. MQTT independently retries and exposes safe status. Shutdown cancels workers, preserves
 desired state and flushes offline retained publications. Native systemd deployment provides
@@ -99,8 +107,8 @@ keeps the one-time bootstrap token on the operator's TTY. The source-checkout la
 trusted source root before a package exists; installed launchers follow the managed `current`
 release.
 
-`pitblu-core-config` is also unprivileged and local-only. It talks to `127.0.0.1` through the public
-REST contract rather than reading SQLite or configuration files. Mutations follow GET with ETag,
+`pitblu-core-config` is also unprivileged and local-only. Its HTTP transport calls `127.0.0.1`
+directly with environment proxies disabled and treats redirects as errors. Mutations follow GET with ETag,
 whole-model validation, PATCH, and the separate write-only secret endpoint where needed. Only a
 confirmed service restart crosses the privilege boundary. Shared terminal code owns sanitisation,
 hidden input, TTY detection, optional colour and PASS/WARN/FAIL presentation; it contains no

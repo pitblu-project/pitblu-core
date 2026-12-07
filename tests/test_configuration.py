@@ -54,3 +54,28 @@ def test_persisted_overrides_survive_manager_recreation() -> None:
     assert recreated.config.simulation.enabled
     assert json.loads(store.config_state()[1]["simulation.enabled"]) is True
     store.close()
+
+
+def test_legacy_overrides_and_startup_layers_are_normalised_without_losing_sources(
+    tmp_path: Path,
+) -> None:
+    yaml_path = tmp_path / "config.yaml"
+    yaml_path.write_text('server:\n  port: "8091"\nmqtt:\n  tls: "false"\n', encoding="utf-8")
+    environment = {"PITBLU_SERVER__PORT": '"8092"', "PITBLU_MQTT__ENABLED": "true"}
+    store = AdministrativeStore()
+    try:
+        version = store.replace_config({"mqtt.enabled": '"false"'}, expected_version=1)
+        manager = ConfigurationManager(store, yaml_path=yaml_path, environ=environment)
+        settings = manager.describe()["settings"]
+        assert settings["server.port"]["value"] == 8092
+        assert settings["server.port"]["source"] == "environment"
+        assert settings["mqtt.tls"]["value"] is False
+        assert settings["mqtt.tls"]["source"] == "yaml"
+        assert settings["mqtt.enabled"]["value"] is False
+        assert settings["mqtt.enabled"]["source"] == "persisted_override"
+        assert store.config_state() == (version, {"mqtt.enabled": '"false"'})
+
+        manager.update({"mqtt.port": "1884"}, expected_version=version)
+        assert store.config_state() == (version + 1, {"mqtt.enabled": "false", "mqtt.port": "1884"})
+    finally:
+        store.close()

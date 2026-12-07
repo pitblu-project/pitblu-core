@@ -1,23 +1,23 @@
 # Guided terminal tools
 
-The v1.0 terminal workflow is **install → configure → verify**. It is designed for a person using
+The terminal workflow is **install → configure → verify**. It is designed for a person using
 the Raspberry Pi console or an interactive SSH session. Neither tool needs to run as root; each
 privileged action is shown and delegated to `sudo` as a fixed command.
 
-These tools ship in v1.0.0 and have automated coverage. The physical soak
-passed; other waived checks remain listed in [physical acceptance](physical-acceptance.md).
+The terminal tools have automated coverage. The [release status](release-status.md)
+records validation for v1.1.0 and links to earlier physical evidence.
 
 ## Install or upgrade
 
 Follow the [installation guide](installation.md) to get the exact published
-v1.0.0 source and check prerequisites. Then start the guided installer:
+v1.1.0 source and check prerequisites. Then start the guided installer:
 
 ```bash
 ./pitblu-core-install install
 ```
 
 For an existing installation, run `./pitblu-core-install upgrade` from the
-same v1.0.0 checkout. The command also accepts these subcommands:
+same v1.1.0 checkout. The command also accepts these subcommands:
 
 ```text
 pitblu-core-install check     check host support and packages
@@ -69,8 +69,7 @@ pitblu-core-config --port 8090 check
 ```
 
 The administrator token is accepted only through a hidden TTY prompt. It is never a command-line
-option, environment variable or printed result. The tool always connects to `127.0.0.1`; it is not
-a remote administration client. Configuration is read from the REST API, validated using the
+option, environment variable or printed result. The tool connects to `127.0.0.1`, ignores environment proxies and rejects HTTP redirects. Configuration is read from the REST API, validated using the
 existing complete model and saved with its ETag. A concurrent update fails instead of being
 silently overwritten. The MQTT password uses the write-only secret endpoint and is never read back.
 

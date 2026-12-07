@@ -10,7 +10,8 @@ A heartbeat advances only after a validated thermometer exchange: completed mode
 specific initialisation/authentication, a decoded probe read, or a decoded battery
 read. A valid "probe not inserted" response counts because the thermometer replied.
 A BLE link, Bluetooth adapter power, polling timer, cached battery value, failed GATT
-read, or snapshot containing only failures does not count.
+read, or invalid probe measurement does not count. The success time records the exchange
+itself, so later failures in the same read cycle do not make an earlier exchange newer.
 
 These layers prove different things:
 
@@ -39,10 +40,13 @@ the thermometer heartbeat.
 - `stale`: the most recent success is older than that threshold.
 - `disconnected`: the operator explicitly requested a disconnected desired state.
 
-Connection states remain separate. `degraded` means repeated polling failures;
-`backoff` means automatic recovery is waiting; `connecting` and `initialising` mean an
-attempt is active. A battery exchange can keep communication healthy while probe reads
+Connection states remain separate. `degraded` can indicate repeated polling failures or
+an unsuccessful release. `backoff` marks a failed connection or sampling cycle and may
+have an automatic retry pending. `connecting` and `initialising` indicate an active attempt.
+A battery exchange can keep communication healthy while probe reads
 are failing, so a healthy heartbeat and degraded probe sampling can briefly coexist.
+An explicit disconnect request marks the heartbeat disconnected. Use the disconnect
+operation and observed connection state to determine whether physical release succeeded.
 
 With no probes inserted, successful no-probe replies keep the heartbeat healthy while
 each probe reports `present: false`. If all recognised GATT reads fail, the timestamp
@@ -103,9 +107,9 @@ Device list and detail responses contain:
 The timestamp and source are null before the first success. `fresh` is always Boolean.
 Age is deliberately not serialized because it would become obsolete in a cached
 response; calculate it from the timestamp. Sequence is per device and per service
-session. A restart changes `sessionId`, resets the timestamp to null, and reports
-unknown until new communication succeeds. Desired and observed device state remain in
-their existing fields.
+session. Deleting the device and re-registering the same public ID keeps its sequence
+high-water mark but clears the old communication evidence. A restart changes `sessionId`,
+resets the timestamp to null, and reports unknown until new communication succeeds.
 
 `POST /api/v1/devices/{deviceId}/reconnect` returns an asynchronous operation with
 HTTP 202. Poll `GET /api/v1/operations/{operationId}` to a terminal state, then refetch

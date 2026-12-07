@@ -4,8 +4,14 @@ from datetime import UTC, datetime
 from io import StringIO
 from typing import Any
 
+from fastapi.testclient import TestClient
+
+from pitblu_core.adapters.simulated import SimulatedIGrillAdapter
+from pitblu_core.api import create_app
 from pitblu_core.api_client import ApiError, ApiResponse
 from pitblu_core.config_cli import ConfigApplication, build_parser
+from pitblu_core.configuration import ConfigurationManager
+from pitblu_core.storage import AdministrativeStore
 from pitblu_core.system_checks import CommandResult
 from pitblu_core.terminal import Terminal
 
@@ -100,7 +106,7 @@ def test_check_reports_runtime_devices_and_readings(monkeypatch: Any) -> None:
             "/ready": {"status": "ready"},
             "/api/v1/status": {
                 "status": "ok",
-                "version": "1.0.0",
+                "version": "1.1.0",
                 "mqtt": {"state": "disabled"},
                 "host": {"clockSynchronized": True},
             },
@@ -126,7 +132,7 @@ def test_check_reports_runtime_devices_and_readings(monkeypatch: Any) -> None:
     assert "Communication iGrill" in output.getvalue()
     assert "last succeeded" in output.getvalue()
     report = output.getvalue()
-    assert "PASS  Runtime: version 1.0.0; status ok" in report
+    assert "PASS  Runtime: version 1.1.0; status ok" in report
     assert "PASS  Probes iGrill?: 2 fresh reading(s)" in report
     assert "PASS  Battery iGrill?: 40%" in report
     assert "token" not in report
@@ -351,6 +357,47 @@ def test_mqtt_validates_then_saves_and_keeps_password_hidden() -> None:
     assert "hidden" not in output.getvalue()
 
 
+def test_mqtt_cli_uses_canonical_boolean_and_numeric_defaults_from_api() -> None:
+    store = AdministrativeStore()
+    configuration = ConfigurationManager(store, environ={})
+    service = create_app(adapter=SimulatedIGrillAdapter(), store=store, configuration=configuration)
+    try:
+        with TestClient(service) as api:
+            path = "/api/v1/config"
+            update = api.patch(
+                path,
+                json={
+                    "values": {"mqtt.enabled": "false", "mqtt.port": "1884", "mqtt.tls": "false"}
+                },
+                headers={"If-Match": api.get(path).headers["etag"]},
+            )
+            assert update.status_code == 200
+
+            class ConfigClient(RecordingClient):
+                def get(self, path: str, *, authenticated: bool = True) -> ApiResponse:
+                    response = api.get(path)
+                    return ApiResponse(
+                        response.status_code, response.json(), response.headers["etag"]
+                    )
+
+            client = ConfigClient({})
+            disabled, _output, _runner = _interactive_application(client, ["", "", ""])
+            assert disabled.mqtt(port=8080) == 0
+            assert client.calls[1][2] == {"values": {"mqtt.enabled": False}}
+
+            client.calls.clear()
+            enabled, _output, _runner = _interactive_application(
+                client, ["y", "", "", "", "", "", "", ""]
+            )
+            assert enabled.mqtt(port=8080) == 0
+            values = client.calls[1][2]["values"]
+            assert values["mqtt.enabled"] is True
+            assert values["mqtt.port"] == 1884
+            assert values["mqtt.tls"] is False
+    finally:
+        store.close()
+
+
 def test_igrill_scan_registers_opaque_discovery_result() -> None:
     client = RecordingClient(
         {
@@ -537,7 +584,7 @@ def test_readiness_503_is_a_warning_not_an_auth_failure(monkeypatch: Any) -> Non
             "/ready": ApiError("MQTT is not ready", status=503),
             "/api/v1/status": {
                 "status": "degraded",
-                "version": "1.0.0",
+                "version": "1.1.0",
                 "mqtt": {"state": "connecting"},
                 "host": {"clockSynchronized": None},
             },

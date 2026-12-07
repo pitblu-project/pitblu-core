@@ -17,6 +17,7 @@ from pitblu_core.adapters.base import (
     AdapterError,
     UnsupportedDeviceError,
 )
+from pitblu_core.bluez import release_registered_connection
 from pitblu_core.models import (
     DeviceSnapshot,
     DiscoveredDevice,
@@ -32,6 +33,7 @@ from pitblu_core.protocol import (
     DEVICE_RESPONSE_UUID,
     PROBE_TEMPERATURE_UUIDS,
     V202_TEMPERATURE_SERVICE_UUID,
+    TemperatureOutOfRangeError,
     decode_battery_percent,
     decode_probe_temperature_c,
 )
@@ -56,21 +58,34 @@ class BleakIGrillV202Adapter:
         connect_timeout: float = 20.0,
         initialise_timeout: float = 15.0,
         read_timeout: float = 5.0,
+        disconnect_timeout: float = 5.0,
         battery_interval: float = 300.0,
         clock: Callable[[], float] = monotonic,
         scanner: Any = BleakScanner,
         client_factory: Callable[..., Any] = BleakClient,
     ) -> None:
-        if min(connect_timeout, initialise_timeout, read_timeout, battery_interval) <= 0:
+        if (
+            min(
+                connect_timeout,
+                initialise_timeout,
+                read_timeout,
+                disconnect_timeout,
+                battery_interval,
+            )
+            <= 0
+        ):
             raise ValueError("adapter timeouts must be positive")
         self._name_prefix = name_prefix
         self._connect_timeout = connect_timeout
         self._initialise_timeout = initialise_timeout
         self._read_timeout = read_timeout
+        self._disconnect_timeout = disconnect_timeout
         self._scanner = scanner
         self._client_factory = client_factory
         self._native_by_id: dict[str, object] = {}
         self._client: Any | None = None
+        self._client_device: DiscoveredDevice | None = None
+        self._initialised = False
         self._sequence = 0
         self._battery_interval = battery_interval
         self._clock = clock
@@ -118,15 +133,28 @@ class BleakIGrillV202Adapter:
         return tuple(discovered)
 
     async def recover_registered(self, identity: str) -> bool:
-        from pitblu_core.bluez import release_registered_connection
-
         return await release_registered_connection(identity)
 
     async def connect(self, device: DiscoveredDevice) -> datetime | None:
+        if device.model != "igrill-v202":
+            raise UnsupportedDeviceError("device is not a current supported discovery result")
         if self.is_connected:
+            connected = self._client_device
+            assert connected is not None
+            if connected._identity is not None:
+                same_device = (
+                    device._identity is not None
+                    and device._identity.casefold() == connected._identity.casefold()
+                )
+            else:
+                same_device = device._native is not None and device._native is connected._native
+            if not same_device:
+                raise AdapterError("BLE connection belongs to another device")
+            if not self._initialised:
+                raise AdapterError("BLE connection is not initialised")
             return None
         native = self._native_by_id.get(device.discovery_id)
-        if native is None or device.model != "igrill-v202":
+        if native is None:
             raise UnsupportedDeviceError("device is not a current supported discovery result")
 
         client = self._client_factory(
@@ -135,6 +163,11 @@ class BleakIGrillV202Adapter:
             pair=True,
             disconnected_callback=self._on_disconnect,
         )
+        # Own the client before the first await. Authentication can fail after the
+        # physical link is established, and a failed release must remain retryable.
+        self._client = client
+        self._client_device = device
+        self._initialised = False
         try:
             await _bounded(
                 client.connect(),
@@ -145,32 +178,53 @@ class BleakIGrillV202Adapter:
             if V202_TEMPERATURE_SERVICE_UUID not in services:
                 raise UnsupportedDeviceError("device does not expose the V202 service")
             await self._authenticate(client)
+            if self._client is not client or not client.is_connected:
+                raise AdapterDisconnectedError("V202 disconnected during initialisation")
         except BaseException:
-            if client.is_connected:
+            if self._client is client:
                 with contextlib.suppress(Exception):
-                    await asyncio.wait_for(client.disconnect(), timeout=5.0)
+                    await self.disconnect()
             raise
-        self._client = client
+        self._initialised = True
         self._battery_due = self._clock()
         self._battery_percent = None
         self._battery_observed_at = None
         return utc_now()
 
     async def disconnect(self) -> None:
-        client, self._client = self._client, None
-        if client is not None and client.is_connected:
-            with contextlib.suppress(Exception):
-                await asyncio.wait_for(client.disconnect(), timeout=5.0)
+        client = self._client
+        if client is None:
+            return
+        failure = "BLE connection could not be released"
+        if client.is_connected:
+            try:
+                await asyncio.wait_for(client.disconnect(), timeout=self._disconnect_timeout)
+            except TimeoutError:
+                failure = "BLE disconnect timed out"
+            except Exception:
+                # The release may have completed before the transport returned an error.
+                pass
+        if self._client is client and self.is_connected:
+            device = self._client_device
+            assert device is not None
+            released = False
+            if device._identity is not None:
+                with contextlib.suppress(Exception):
+                    released = await release_registered_connection(
+                        device._identity, confirm_disconnected=True
+                    )
+            if not released and self._client is client and self.is_connected:
+                raise AdapterError(failure)
+        self._on_disconnect(client)
 
     async def read_snapshot(self) -> DeviceSnapshot:
         client = self._client
-        if client is None or not client.is_connected:
+        if client is None or not client.is_connected or not self._initialised:
             raise AdapterDisconnectedError("V202 is not connected")
 
         self._sequence += 1
-        observed_at = utc_now()
         successful_communication_at: datetime | None = None
-        if self._battery_percent is None or self._clock() >= self._battery_due:
+        if self._clock() >= self._battery_due:
             try:
                 battery_payload = bytes(
                     await _bounded(
@@ -180,10 +234,11 @@ class BleakIGrillV202Adapter:
                     )
                 )
                 self._battery_percent = decode_battery_percent(battery_payload)
-                successful_communication_at = utc_now()
             except Exception:
                 self._battery_percent = None
             self._battery_observed_at = utc_now()
+            if self._battery_percent is not None:
+                successful_communication_at = self._battery_observed_at
             self._battery_due = self._clock() + self._battery_interval
 
         probes: list[ProbeReading] = []
@@ -204,10 +259,14 @@ class BleakIGrillV202Adapter:
                         available=False,
                         present=False,
                         temperature_c=None,
-                        observed_at=observed_at,
+                        observed_at=utc_now(),
                         sequence=self._sequence,
                         source=self.source,
-                        error_code=type(exc).__name__,
+                        error_code=(
+                            "temperature_out_of_range"
+                            if isinstance(exc, TemperatureOutOfRangeError)
+                            else type(exc).__name__
+                        ),
                     )
                 )
             else:
@@ -218,7 +277,7 @@ class BleakIGrillV202Adapter:
                         available=True,
                         present=temperature is not None,
                         temperature_c=temperature,
-                        observed_at=observed_at,
+                        observed_at=successful_communication_at,
                         sequence=self._sequence,
                         source=self.source,
                     )
@@ -230,7 +289,7 @@ class BleakIGrillV202Adapter:
             battery_percent=self._battery_percent,
             battery_available=self._battery_percent is not None,
             battery_observed_at=self._battery_observed_at,
-            observed_at=observed_at,
+            observed_at=utc_now(),
             sequence=self._sequence,
             source=self.source,
             successful_communication_at=successful_communication_at,
@@ -257,5 +316,8 @@ class BleakIGrillV202Adapter:
             "device response write",
         )
 
-    def _on_disconnect(self, _client: Any) -> None:
-        self._client = None
+    def _on_disconnect(self, client: Any) -> None:
+        if self._client is client:
+            self._client = None
+            self._client_device = None
+            self._initialised = False

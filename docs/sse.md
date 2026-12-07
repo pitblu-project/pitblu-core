@@ -41,10 +41,15 @@ event. Every JSON event has `schemaVersion`, `eventId`, `sessionId`, `type`,
 | `device.connection` | `state` |
 | `thermometer.heartbeat` | `status`, `lastSuccessfulCommunicationAt`, `fresh`, `staleAfterSeconds` |
 | `device.battery` | `available`, `percentage`, sometimes `reason` |
-| `probe.availability` | `available`, `present`, sometimes `reason` |
+| `probe.availability` | `available`, `present`, sometimes `reason` or `errorCode` |
 | `probe.temperature` | `temperatureC` |
 | `operation.state` | `operationId`, `kind`, `status`, `errorCode` |
 | `configuration.changed` | `version`, changed `settings` names; no values or secrets |
+
+A `probe.temperature` event carries the completion time of that probe read in `observedAt`.
+Each probe can become stale independently. Availability events indicate when a value can no
+longer be displayed as current, including out-of-range payloads with
+`errorCode: "temperature_out_of_range"`.
 
 An idle `: heartbeat` line is an SSE transport comment, **not** a
 `thermometer.heartbeat` event and not proof of a fresh temperature. It is
@@ -60,6 +65,8 @@ fetch REST state again. A new `sessionId` means the service restarted; do not
 continue comparing its sequence counters with the old session. There is no
 cross-resource or cross-transport global sequence. A slow stream can lose
 older queued events, so refresh REST whenever continuity is uncertain.
+Deleting and re-registering the same public device ID within a session does not reset its
+event sequences.
 
 Authentication is checked on connection. Rotating the token does not revoke
 an already-open stream; close it when you rotate credentials. The number of
