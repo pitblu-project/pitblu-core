@@ -32,7 +32,6 @@ def test_telemetry_record_views_events_stale_transition_and_removal() -> None:
         assert all(item.observed_at == NOW for item in bus.recent())
         assert initial_types == [
             EventType.DEVICE_AVAILABILITY,
-            EventType.DEVICE_CONNECTION,
             EventType.BATTERY,
             EventType.PROBE_AVAILABILITY,
             EventType.PROBE_TEMPERATURE,
@@ -99,7 +98,12 @@ def test_probe_expiry_invalidates_only_elapsed_channels() -> None:
             scheduled.put_nowait((delay, elapsed))
             await elapsed.wait()
 
-        state = TelemetryState(bus, clock=lambda: now, sleep=controlled_sleep)
+        state = TelemetryState(
+            bus,
+            clock=lambda: now,
+            sleep=controlled_sleep,
+            monotonic_clock=lambda: (now - NOW).total_seconds(),
+        )
         first = snapshot()
         probes = (first.probes[0], replace(first.probes[1], observed_at=late))
         try:
@@ -118,7 +122,12 @@ def test_probe_expiry_invalidates_only_elapsed_channels() -> None:
             assert events[EventType.DEVICE_AVAILABILITY].data["available"] is True
             probe_state = next(event for event in bus.retained_state() if event.probe == 1)
             assert probe_state.type is EventType.PROBE_AVAILABILITY
-            assert probe_state.data == {"available": False, "present": True, "reason": "stale"}
+            assert probe_state.data == {
+                "available": False,
+                "present": True,
+                "presence": "unknown",
+                "reason": "stale",
+            }
             mqtt = json.loads(mqtt_payload(probe_state))
             assert mqtt["observedAt"] == early_probe["observedAt"]
             assert mqtt["available"] == early_probe["available"]

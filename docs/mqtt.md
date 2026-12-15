@@ -98,3 +98,8 @@ the publisher process; thermometer heartbeat proves the registered thermometer a
 Do not put credentials in YAML, shell history or source control. Configure `mqtt.password` through
 the authenticated write-only secret endpoint. Additional consumers should use separate
 least-privilege broker identities.
+
+Probe availability payloads additionally include `presence`: `present`, `absent` or
+`unknown`. Use unknown for invalid or stale observations. The Boolean `present` is
+retained for compatibility. Device connection state comes from the administration
+service, not the telemetry recorder.

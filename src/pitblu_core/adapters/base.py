@@ -5,11 +5,8 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Protocol
 
+from pitblu_core.adapter_errors import AdapterError as AdapterError
 from pitblu_core.models import DeviceSnapshot, DiscoveredDevice, TelemetrySource
-
-
-class AdapterError(RuntimeError):
-    """Base class for safe device-adapter failures."""
 
 
 class AdapterDisconnectedError(AdapterError):

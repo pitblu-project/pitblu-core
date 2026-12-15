@@ -41,7 +41,7 @@ event. Every JSON event has `schemaVersion`, `eventId`, `sessionId`, `type`,
 | `device.connection` | `state` |
 | `thermometer.heartbeat` | `status`, `lastSuccessfulCommunicationAt`, `fresh`, `staleAfterSeconds` |
 | `device.battery` | `available`, `percentage`, sometimes `reason` |
-| `probe.availability` | `available`, `present`, sometimes `reason` or `errorCode` |
+| `probe.availability` | `available`, `present`, `presence`, sometimes `reason` or `errorCode` |
 | `probe.temperature` | `temperatureC` |
 | `operation.state` | `operationId`, `kind`, `status`, `errorCode` |
 | `configuration.changed` | `version`, changed `settings` names; no values or secrets |
@@ -63,8 +63,9 @@ fetching current REST device/probe/battery state, then reconcile. If the
 stream closes, mark the feed interrupted, reconnect with bounded backoff and
 fetch REST state again. A new `sessionId` means the service restarted; do not
 continue comparing its sequence counters with the old session. There is no
-cross-resource or cross-transport global sequence. A slow stream can lose
-older queued events, so refresh REST whenever continuity is uncertain.
+cross-resource or cross-transport global sequence. A slow stream emits a transport-only `resync.required` frame (`data: {}`) and
+closes on overflow. Reconnect and refresh REST (prefer the per-device snapshot
+endpoint). This frame is not a canonical event and has no event ID.
 Deleting and re-registering the same public device ID within a session does not reset its
 event sequences.
 

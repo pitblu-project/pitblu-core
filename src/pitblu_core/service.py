@@ -106,6 +106,9 @@ class AdministrationService:
         self.telemetry = telemetry or TelemetryState(EventBus())
         self.poll_interval = poll_interval
         self._candidates: dict[str, DiscoveredDevice] = {}
+        self._selections: dict[str, tuple[DiscoveredDevice, float]] = {}
+        self._selection_ttl = 300.0
+        self._selection_limit = 256
         self._scan_results: dict[str, list[dict[str, object]]] = {}
         self._connected_device: str | None = None
         self._tasks: set[asyncio.Task[None]] = set()
@@ -129,6 +132,9 @@ class AdministrationService:
         self._discovery_task: asyncio.Task[None] | None = None
         self.discovery_error: str | None = None
         self.shutdown_timeout = shutdown_timeout
+        self._started_at = self._clock()
+        self._recovery_attempt_count = 0
+        self._poll_failure_count = 0
         self.last_error: str | None = None
         self.last_failure_stage: str | None = None
         self.last_failure_type: str | None = None
@@ -157,6 +163,31 @@ class AdministrationService:
         if row["desired_state"] == "disconnected":
             await self.telemetry.heartbeat_disconnected(device_id)
 
+    def _remember_candidates(self, candidates: tuple[DiscoveredDevice, ...]) -> None:
+        now = self._clock()
+        self._selections = {key: entry for key, entry in self._selections.items() if entry[1] > now}
+        self._candidates = {item.discovery_id: item for item in candidates}
+        for item in candidates:
+            self._selections[item.discovery_id] = (item, now + self._selection_ttl)
+        while len(self._selections) > self._selection_limit:
+            oldest = min(self._selections, key=lambda key: self._selections[key][1])
+            del self._selections[oldest]
+            self._candidates.pop(oldest, None)
+
+    def _selection(self, discovery_id: str) -> DiscoveredDevice | None:
+        entry = self._selections.get(discovery_id)
+        if entry is not None:
+            if entry[1] > self._clock():
+                candidate = entry[0]
+                # A stale native handle is not usable; only a known private identity
+                # may survive replacement of the adapter's current scan cache.
+                if candidate._identity is not None or discovery_id in self._candidates:
+                    return candidate
+            return None
+        # Direct candidate injection is used by adapter integration tests. Normal
+        # scans always register an expiry alongside their candidates.
+        return self._candidates.get(discovery_id)
+
     async def _discovery_loop(self) -> None:
         while not self._closing:
             interval = (
@@ -167,8 +198,15 @@ class AdministrationService:
             await asyncio.sleep(interval)
             try:
                 async with self._io_lock:
+                    # Never compete with live polling or a pending connect.
+                    if (
+                        self.adapter.is_connected
+                        or self._recoveries
+                        or any(self._active_operation(d) for d in self._active)
+                    ):
+                        continue
                     candidates = await self.adapter.discover(self.scan_duration)
-                self._candidates = {item.discovery_id: item for item in candidates}
+                self._remember_candidates(candidates)
                 self.discovery_error = None
             except Exception:
                 self.discovery_error = "bluetooth_scan_failed"
@@ -229,6 +267,8 @@ class AdministrationService:
         for row in self.store.operations():
             if row["kind"] == "scan" and row["status"] in {"queued", "running"}:
                 return _operation_view(row)
+        if self.adapter.is_connected:
+            raise StateConflictError("disconnect before starting a Bluetooth scan")
         operation = self._new_operation("scan")
         self._schedule(self._execute_scan(operation, duration))
         return _operation_view(operation)
@@ -239,8 +279,10 @@ class AdministrationService:
         self.store.save_operation(operation)
         try:
             async with self._io_lock:
+                if self.adapter.is_connected:
+                    raise StateConflictError("disconnect before starting a Bluetooth scan")
                 candidates = await self.adapter.discover(duration)
-            self._candidates = {candidate.discovery_id: candidate for candidate in candidates}
+            self._remember_candidates(candidates)
             results: list[dict[str, object]] = [
                 {
                     "discoveryId": candidate.discovery_id,
@@ -280,7 +322,7 @@ class AdministrationService:
         friendly_name: str | None,
         automatic_reconnection: bool,
     ) -> dict[str, object]:
-        candidate = self._candidates.get(discovery_id)
+        candidate = self._selection(discovery_id)
         if candidate is None:
             raise StateConflictError("discovery result is no longer available")
         if candidate._identity is not None and any(
@@ -344,7 +386,7 @@ class AdministrationService:
         if discovery_id is not None:
             if self._owner == device_id:
                 raise StateConflictError("disconnect before selecting a device identity")
-            candidate = self._candidates.get(discovery_id)
+            candidate = self._selection(discovery_id)
             if candidate is None:
                 raise StateConflictError("discovery result is no longer available")
             if candidate._identity is not None and any(
@@ -361,6 +403,11 @@ class AdministrationService:
             task = self._recoveries.get(device_id)
             if task is not None and not task.cancelling():
                 task.cancel()
+        elif automatic_reconnection is True:
+            row = self.store.device(device_id)
+            if row and row["desired_state"] == "connected" and self._owner is None:
+                self._owner = device_id
+            self._resume_recovery(device_id)
         return self.device(device_id)
 
     async def delete_device(self, device_id: str) -> None:
@@ -511,7 +558,7 @@ class AdministrationService:
                     )
                     if candidate is None:
                         candidates = await self.adapter.discover(self.scan_duration)
-                        self._candidates = {item.discovery_id: item for item in candidates}
+                        self._remember_candidates(candidates)
                         identity = row.get("identity")
                         if identity is not None:
                             candidate = next(
@@ -523,7 +570,7 @@ class AdministrationService:
                             if released:
                                 stage = "rediscovery"
                                 candidates = await self.adapter.discover(self.scan_duration)
-                                self._candidates = {item.discovery_id: item for item in candidates}
+                                self._remember_candidates(candidates)
                                 candidate = next(
                                     (item for item in candidates if item._identity == identity),
                                     None,
@@ -542,16 +589,19 @@ class AdministrationService:
                     machine.request_connect(force=action == "reconnect")
                     machine.transition(ConnectionState.INITIALISING)
                     self.store.update_device(device_id, {"observed_state": machine.observed.value})
+                    await self.telemetry.connection(device_id, machine.observed.value)
                     stage = "connect_initialise"
                     connection_started = True
                     initialised_at = await self.adapter.connect(candidate)
                     machine.transition(ConnectionState.CONNECTED)
                     self.store.update_device(device_id, {"observed_state": machine.observed.value})
+                    await self.telemetry.connection(device_id, machine.observed.value)
                     if initialised_at is not None:
                         await self.telemetry.communication_succeeded(
                             device_id,
                             initialised_at,
                             self.adapter.source,
+                            monotonic_at=monotonic(),
                         )
                     stage = "initial_read"
                     snapshot = await self.adapter.read_snapshot()
@@ -567,7 +617,7 @@ class AdministrationService:
                     task.cancel()
                     await asyncio.sleep(0)
                 stage = "record_snapshot"
-                await self.telemetry.record(device_id, snapshot)
+                valid = await self.telemetry.record(device_id, snapshot)
                 self._connected_device = device_id
                 self.last_error = None
                 self.last_failure_stage = None
@@ -575,10 +625,9 @@ class AdministrationService:
                 self.last_failure_detail = None
                 machine.transition(ConnectionState.POLLING)
                 self._start_polling(device_id)
-                self.store.update_device(
-                    device_id,
-                    {"observed_state": machine.observed.value},
-                )
+                observed = machine.observed.value if valid else "degraded"
+                self.store.update_device(device_id, {"observed_state": observed})
+                await self.telemetry.connection(device_id, observed)
         except asyncio.CancelledError:
             if connection_started:
                 await self._cleanup_connection_attempt(device_id)
@@ -614,6 +663,7 @@ class AdministrationService:
             else:
                 observed = "degraded" if self.adapter.is_connected else "backoff"
                 self.store.update_device(device_id, {"observed_state": observed})
+                await self.telemetry.connection(device_id, observed)
             self._finish(operation, exc)
             if action != "disconnect" and not recovering:
                 self._schedule_recovery(device_id)
@@ -678,6 +728,11 @@ class AdministrationService:
             and row["desired_state"] == "connected"
         )
 
+    def _resume_recovery(self, device_id: str) -> None:
+        poller = self._polling_tasks.get(device_id)
+        if poller is None or poller.done() or poller.cancelling():
+            self._schedule_recovery(device_id, immediate=True)
+
     def _schedule_recovery(self, device_id: str, *, immediate: bool = False) -> None:
         if device_id in self._recoveries or not self._recovery_allowed(device_id):
             return
@@ -687,6 +742,8 @@ class AdministrationService:
         def discard(done: asyncio.Task[None]) -> None:
             if self._recoveries.get(device_id) is done:
                 self._recoveries.pop(device_id, None)
+                if done.cancelled():
+                    self._resume_recovery(device_id)
 
         task.add_done_callback(discard)
 
@@ -700,6 +757,7 @@ class AdministrationService:
             immediate = False
             operation = self._new_operation("reconnect", device_id)
             self._recovery_attempts.add(device_id)
+            self._recovery_attempt_count += 1
             try:
                 await self._execute_connection(operation, device_id, "reconnect", recovering=True)
             finally:
@@ -747,11 +805,13 @@ class AdministrationService:
                     failures = 0
                     last_valid = self._clock()
                     self.store.update_device(device_id, {"observed_state": "polling"})
+                    await self.telemetry.connection(device_id, "polling")
                     if self._clock() - stable_since >= self.stable_after:
                         self._backoffs.setdefault(device_id, BackoffPolicy()).reset()
                 else:
                     failures += 1
             if failures:
+                self._poll_failure_count += 1
                 stable_since = self._clock()
                 if failures >= self.degraded_after:
                     self.store.update_device(device_id, {"observed_state": "degraded"})
@@ -766,6 +826,9 @@ class AdministrationService:
     def diagnostics(self) -> dict[str, object]:
         return {
             "stopping": self._closing,
+            "uptimeSeconds": max(0, self._clock() - self._started_at),
+            "recoveryAttempts": self._recovery_attempt_count,
+            "pollFailures": self._poll_failure_count,
             "connected": self.adapter.is_connected,
             "pollingTasks": len(self._polling_tasks),
             "recoveryTasks": len(self._recoveries),
@@ -775,6 +838,15 @@ class AdministrationService:
             "failureType": self.last_failure_type,
             "failureDetail": self.last_failure_detail,
             "discoveryErrorCode": self.discovery_error,
+        }
+
+    def snapshot(self, device_id: str) -> dict[str, object]:
+        # No await: all views are read from the same event-loop state.
+        return {
+            "device": self.device(device_id),
+            "probes": self.telemetry.probes(device_id),
+            "battery": self.telemetry.battery(device_id),
+            "sessionId": self.telemetry.events.session_id,
         }
 
     def probes(self, device_id: str) -> list[dict[str, object]]:

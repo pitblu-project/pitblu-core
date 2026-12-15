@@ -83,6 +83,7 @@ class BleakIGrillV202Adapter:
         self._scanner = scanner
         self._client_factory = client_factory
         self._native_by_id: dict[str, object] = {}
+        self._discovery_ids: dict[str, tuple[str, float]] = {}
         self._client: Any | None = None
         self._client_device: DiscoveredDevice | None = None
         self._initialised = False
@@ -111,14 +112,20 @@ class BleakIGrillV202Adapter:
         )
         discovered: list[DiscoveredDevice] = []
         self._native_by_id.clear()
-        for native, advertisement in results.values():
+        now = self._clock()
+        self._discovery_ids = {
+            key: entry for key, entry in self._discovery_ids.items() if entry[1] > now
+        }
+        for key, (native, advertisement) in results.items():
             name = advertisement.local_name or native.name or ""
             services = {uuid.lower() for uuid in advertisement.service_uuids}
             if not name.startswith(self._name_prefix) and (
                 V202_TEMPERATURE_SERVICE_UUID not in services
             ):
                 continue
-            discovery_id = uuid4().hex
+            previous = self._discovery_ids.get(key)
+            discovery_id = previous[0] if previous is not None else uuid4().hex
+            self._discovery_ids[key] = (discovery_id, now + 300.0)
             self._native_by_id[discovery_id] = native
             discovered.append(
                 DiscoveredDevice(
@@ -130,6 +137,9 @@ class BleakIGrillV202Adapter:
                     _identity=getattr(native, "address", None),
                 )
             )
+        while len(self._discovery_ids) > 256:
+            oldest = min(self._discovery_ids, key=lambda key: self._discovery_ids[key][1])
+            del self._discovery_ids[oldest]
         return tuple(discovered)
 
     async def recover_registered(self, identity: str) -> bool:
@@ -224,6 +234,7 @@ class BleakIGrillV202Adapter:
 
         self._sequence += 1
         successful_communication_at: datetime | None = None
+        successful_communication_monotonic: float | None = None
         if self._clock() >= self._battery_due:
             try:
                 battery_payload = bytes(
@@ -239,6 +250,7 @@ class BleakIGrillV202Adapter:
             self._battery_observed_at = utc_now()
             if self._battery_percent is not None:
                 successful_communication_at = self._battery_observed_at
+                successful_communication_monotonic = self._clock()
             self._battery_due = self._clock() + self._battery_interval
 
         probes: list[ProbeReading] = []
@@ -260,6 +272,7 @@ class BleakIGrillV202Adapter:
                         present=False,
                         temperature_c=None,
                         observed_at=utc_now(),
+                        observed_monotonic=self._clock(),
                         sequence=self._sequence,
                         source=self.source,
                         error_code=(
@@ -271,6 +284,7 @@ class BleakIGrillV202Adapter:
                 )
             else:
                 successful_communication_at = utc_now()
+                successful_communication_monotonic = self._clock()
                 probes.append(
                     ProbeReading(
                         number=number,
@@ -278,6 +292,7 @@ class BleakIGrillV202Adapter:
                         present=temperature is not None,
                         temperature_c=temperature,
                         observed_at=successful_communication_at,
+                        observed_monotonic=successful_communication_monotonic,
                         sequence=self._sequence,
                         source=self.source,
                     )
@@ -293,6 +308,8 @@ class BleakIGrillV202Adapter:
             sequence=self._sequence,
             source=self.source,
             successful_communication_at=successful_communication_at,
+            observed_monotonic=self._clock(),
+            successful_communication_monotonic=successful_communication_monotonic,
         )
 
     async def _authenticate(self, client: Any) -> None:

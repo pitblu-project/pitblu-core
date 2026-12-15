@@ -89,7 +89,7 @@ def test_fresh_install_delegates_fixed_commands_and_warns_about_one_time_token(
     deploy.mkdir()
     script = deploy / "manage.sh"
     script.write_text("#!/bin/sh\n", encoding="utf-8")
-    terminal, output = _terminal(["", "n"])
+    terminal, output = _terminal(["", "y"])
     commands: list[tuple[str, ...]] = []
     runner = FakeRunner(
         [
@@ -101,17 +101,23 @@ def test_fresh_install_delegates_fixed_commands_and_warns_about_one_time_token(
         ]
     )
     monkeypatch.setattr("pitblu_core.install_cli.platform_checks", lambda: [])
-    monkeypatch.setattr(
-        "pitblu_core.install_cli.ApiClient",
-        lambda: type(
+    ports: list[int] = []
+
+    def healthy_client(*, port: int) -> Any:
+        ports.append(port)
+        return type(
             "HealthyClient",
             (),
             {"wait_for_health": lambda self: ApiResponse(200, {"status": "ok"})},
-        )(),
-    )
+        )()
+
+    monkeypatch.setattr("pitblu_core.install_cli.ApiClient", healthy_client)
 
     def record_command(command: Sequence[str]) -> int:
         commands.append(tuple(command))
+        if tuple(command) == ("sudo", "bash", str(script), "install"):
+            (tmp_path / "opt" / "current").mkdir(parents=True)
+            (tmp_path / "opt" / "current" / "api-port").write_text("8123\n")
         return 0
 
     app = InstallApplication(
@@ -125,9 +131,11 @@ def test_fresh_install_delegates_fixed_commands_and_warns_about_one_time_token(
     )
 
     assert app.deploy("install") == 0
+    assert ports == [8123]
     assert commands == [
         ("sudo", "bash", str(script), "install"),
         ("sudo", "systemctl", "enable", "--now", "pitblu-core.service"),
+        ("/usr/local/bin/pitblu-core-config", "--port", "8123"),
     ]
     assert "shown once" in output.getvalue()
     assert "secure password manager" in output.getvalue()

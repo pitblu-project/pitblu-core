@@ -40,6 +40,13 @@ class ProbeReading:
     sequence: int
     source: TelemetrySource
     error_code: str | None = None
+    observed_monotonic: float | None = None
+
+    @property
+    def presence(self) -> str:
+        if not self.available:
+            return "unknown"
+        return "present" if self.present else "absent"
 
     def __post_init__(self) -> None:
         if not 1 <= self.number <= 4:
@@ -68,6 +75,8 @@ class DeviceSnapshot:
     source: TelemetrySource
     battery_observed_at: datetime | None = None
     successful_communication_at: datetime | None = None
+    observed_monotonic: float | None = None
+    successful_communication_monotonic: float | None = None
 
     def __post_init__(self) -> None:
         numbers = [probe.number for probe in self.probes]

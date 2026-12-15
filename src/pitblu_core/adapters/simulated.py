@@ -6,6 +6,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from enum import StrEnum
+from time import monotonic
 
 from pitblu_core.adapters.base import AdapterDisconnectedError, UnsupportedDeviceError
 from pitblu_core.models import DeviceSnapshot, DiscoveredDevice, ProbeReading, TelemetrySource
@@ -94,6 +95,7 @@ class SimulatedIGrillAdapter:
 
         self._sequence += 1
         self._time = self._clock() if self._clock is not None else self._time + timedelta(seconds=5)
+        tick = monotonic()
         readings: list[ProbeReading] = []
         for number, probe in enumerate(self._probes, start=1):
             if probe.pattern is TemperaturePattern.RISING:
@@ -107,6 +109,7 @@ class SimulatedIGrillAdapter:
                     present=probe.present,
                     temperature_c=round(probe.temperature_c, 1) if probe.present else None,
                     observed_at=self._time,
+                    observed_monotonic=tick,
                     sequence=self._sequence,
                     source=self.source,
                 )
@@ -120,6 +123,8 @@ class SimulatedIGrillAdapter:
             sequence=self._sequence,
             source=self.source,
             successful_communication_at=self._time,
+            observed_monotonic=tick,
+            successful_communication_monotonic=tick,
         )
         self._last_snapshot = snapshot
         return snapshot

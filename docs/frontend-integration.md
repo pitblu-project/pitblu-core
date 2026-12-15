@@ -1,6 +1,6 @@
 # pitblu-core integration contract for pitblu-app
 
-Contract baseline is **v1.1.0**. See [release status](release-status.md) for the
+Contract baseline is **v1.2.0**. See [release status](release-status.md) for the
 validation of this version and links to earlier physical test records.
 
 ## 1. Purpose and architecture
@@ -76,7 +76,7 @@ request bodies with `Content-Type: application/json`; unknown model fields are r
 | `GET /api/v1/status` | Version, UTC time, session, MQTT and device-runtime diagnostics. |
 | `GET /api/v1/diagnostics` | Same result as status. |
 | `GET /api/v1/bluetooth` | `available`, `connected`, `source`; see limitations below. |
-| `POST /api/v1/scans` | `{}` or `{"duration":5}`; 202 operation. Duration must be greater than 0 and at most 60 seconds. |
+| `POST /api/v1/scans` | `{}` or `{"duration":5}`; 202 operation. Duration must be greater than 0 and at most 60 seconds. Returns 409 while connected. |
 | `GET /api/v1/scans/{scanId}` | Operation fields plus `devices` discovery array. |
 | `GET /api/v1/devices` | Array of registered device objects. |
 | `POST /api/v1/devices` | Registration body below; 201 device, or `{device,operation}` when `connect=true`. |
@@ -86,6 +86,7 @@ request bodies with `Content-Type: application/json`; unknown model fields are r
 | `POST /api/v1/devices/{deviceId}/connect` | No body; 202 operation. |
 | `POST /api/v1/devices/{deviceId}/disconnect` | No body; 202 operation. |
 | `POST /api/v1/devices/{deviceId}/reconnect` | No body; 202 operation; bypasses recovery backoff. |
+| `GET /api/v1/devices/{deviceId}/snapshot` | Atomic device, heartbeat, probe and battery views with sessionId. |
 | `GET /api/v1/devices/{deviceId}/probes` | Probe array, or `[]` before the first snapshot. |
 | `GET /api/v1/devices/{deviceId}/battery` | Battery object, or JSON `null` before the first snapshot. |
 | `GET /api/v1/operations` | Bounded array of recent persistent operations. |
@@ -114,12 +115,14 @@ endpoint, service-restart endpoint, firmware-update endpoint or history-query AP
 1. List registered devices before offering onboarding; do not auto-register every
    nearby device or infer identity from the advertised name.
 2. Start a scan with `{}` and retain the returned `operationId`.
-3. Poll `/scans/{operationId}` until `succeeded` or `failed`. A scan can wait for
+3. Scanning is refused while a link is connected; disconnect only outside a cook.
+   Poll `/scans/{operationId}` until `succeeded` or `failed`. A scan can wait for
    other Bluetooth work, so its HTTP completion time is not just its scan duration.
 4. On success, let the user select a result shaped as
    `{"discoveryId":"<opaque>","name":"iGrill_V202-EXAMPLE","model":"igrill-v202","rssi":-60}`.
-   Handle absent signal-strength data. Discovery IDs are temporary and can expire
-   after another background or manual scan. Rescan on an expired-result conflict.
+   Handle absent signal-strength data. Discovery IDs are opaque and valid for up to five
+   minutes after the last sighting, subject to the bounded 256-entry cache.
+   A newer scan does not invalidate a still-valid identified selection. Rescan on conflict.
 5. Register promptly using the selected ID:
 
 ```json
@@ -227,12 +230,12 @@ it is not an operation ID and is not automatically present in operation resource
 
 ## 6. Current readings and health semantics
 
-Probe objects contain `probe` (1 to 4), `available`, `present`, `fresh`,
+Probe objects contain `probe` (1 to 4), `available`, legacy boolean `present`, `presence`, `fresh`,
 `temperatureC` (number or null), `observedAt` (UTC ISO 8601), `sequence`,
 `source` (`physical` or `simulated`) and nullable `errorCode`.
 
 ```json
-{"probe":1,"available":true,"present":true,"fresh":true,"temperatureC":21.0,"observedAt":"2026-09-07T12:00:00+00:00","sequence":9,"source":"physical","errorCode":null}
+{"probe":1,"available":true,"present":true,"presence":"present","fresh":true,"temperatureC":21.0,"observedAt":"2026-09-07T12:00:00+00:00","sequence":9,"source":"physical","errorCode":null}
 ```
 
 Battery objects contain `available`, `fresh`, `percentage` (number or null),
@@ -240,6 +243,8 @@ Battery objects contain `available`, `fresh`, `percentage` (number or null),
 snapshot yet, not zero battery or zero degrees. A readable empty probe socket can
 report `available=true`, `present=false`, `fresh=true`, `temperatureC=null`.
 Display a numeric probe value only when available, present, fresh and non-null.
+Use `presence` (`present`, `absent`, `unknown`) to distinguish missing probes from
+failed or stale reads. The legacy `present` field is retained for compatibility.
 Zero is a valid numeric value; never use truthiness to test temperature availability.
 
 Each probe's observation time reflects its own read and ages independently. Battery status
@@ -254,7 +259,8 @@ MQTT disabled is `{"state":"disabled"}`; otherwise fields are `state`, cumulativ
 `failures`, nullable `errorCode`, nullable `retryIn` (scheduled backoff seconds, not
 a live countdown). States include starting/connecting/connected/backoff/stopped.
 Device-runtime fields are `stopping`, `connected`, `pollingTasks`, `recoveryTasks`,
-`pendingOperations`, `errorCode`, `failureStage`, `discoveryErrorCode`.
+`pendingOperations`, `errorCode`, `failureStage`, `failureType`, `failureDetail`,
+`discoveryErrorCode`, `uptimeSeconds`, `recoveryAttempts`, `pollFailures`.
 
 Top-level `status=ok` and `/ready` 200 do not prove thermometer availability: readiness
 currently checks only enabled MQTT connectivity. Status and diagnostics expose
@@ -289,20 +295,23 @@ sequence, source, deviceId, probe and data. Non-applicable deviceId/probe can be
 | `device.connection` | `state`. |
 | `thermometer.heartbeat` | `status`, nullable `lastSuccessfulCommunicationAt`, `fresh`, `staleAfterSeconds`. This is device communication, not an idle SSE comment. |
 | `device.battery` | `available`, `percentage`, optional `reason`. |
-| `probe.availability` | `available`, `present`, optional `reason` or `errorCode`. |
+| `probe.availability` | `available`, `present`, `presence`, optional `reason` or `errorCode`. |
 | `probe.temperature` | `temperatureC`. |
 | `operation.state` | `operationId`, `kind`, `status`, `errorCode`. |
 | `configuration.changed` | Configuration `version` and changed `settings` names, no values or secrets. |
 
 The stream is live-only: no initial snapshot, Last-Event-ID replay or durable cursor.
-Each subscriber queue is bounded to 100; the oldest queued event is dropped on
-overflow. `/events` is also bounded in memory, not a replay guarantee. Secret writes
+Each subscriber queue is bounded to 100. On overflow the stream emits the
+transport control frame `event: resync.required` with `data: {}` and then closes.
+This frame is not a canonical telemetry event. Reconnect and reconcile REST state. `/events` is also bounded in memory, not a replay guarantee. Secret writes
 and token rotation do not emit configuration.changed events in this release.
 
 On initial load or reconnect, attach the stream, buffer incoming events while
 fetching REST snapshots, reconcile by resource/observation time, then continue live.
-There is no atomic cross-resource snapshot or cross-transport sequence contract;
-periodically reconcile from REST and refetch on uncertainty. If the stream closes,
+Use the device `/snapshot` endpoint for an atomic per-device view. There is no
+global cross-device or cross-transport sequence contract; periodically reconcile
+from REST and refetch on uncertainty. Within a session, prefer sequence order to
+UTC timestamp order: clock corrections can move observation times backwards. If the stream closes,
 mark the connection interrupted, reconnect with capped backoff, and refresh REST.
 Treat a new sessionId as a process restart with new counters. A device re-registered
 under the same ID in the current session retains its counters.
@@ -322,7 +331,7 @@ version are independent. Subscribe with QoS 1 for the gateway's QoS 1 publicatio
 | `B/v1/devices/{deviceId}/connection` | Yes | `state` |
 | `B/v1/devices/{deviceId}/heartbeat` | Yes | `status`, nullable `lastSuccessfulCommunicationAt`, `fresh`, `staleAfterSeconds` |
 | `B/v1/devices/{deviceId}/battery` | Yes | `available`, `percentage`, optional `reason` |
-| `B/v1/devices/{deviceId}/probes/{probe}/availability` | Yes | `available`, `present`, optional `reason` or `errorCode` |
+| `B/v1/devices/{deviceId}/probes/{probe}/availability` | Yes | `available`, `present`, `presence`, optional `reason` or `errorCode` |
 | `B/v1/devices/{deviceId}/probes/{probe}/temperature` | No | `temperatureC` |
 
 Every JSON payload includes `schemaVersion:1`, `observedAt`, `sequence`, `source`,
@@ -379,7 +388,7 @@ means strictly greater than zero. Validate through the API, not metadata alone.
 | `auth.mode` | `disabled` | Unmanaged loopback accepts `disabled` or `token`. Managed metadata reports `editable: false` and `allowed: ["token"]`. |
 | `bluetooth.scan_duration` | 5 | Seconds, >0..60. |
 | `bluetooth.missing_scan_interval` | 15 | Seconds, >0..3600. |
-| `bluetooth.connected_scan_interval` | 60 | Seconds, >0..3600. |
+| `bluetooth.connected_scan_interval` | 60 | Supervisor sleep while connected, seconds >0..3600; no active scan. |
 | `bluetooth.connect_timeout` | 20 | Seconds, >0..120. |
 | `bluetooth.initialise_timeout` | 15 | Seconds, >0..120. |
 | `bluetooth.read_timeout` | 5 | Seconds, >0..60. |

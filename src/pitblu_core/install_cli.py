@@ -145,9 +145,10 @@ class InstallApplication:
         ):
             self.terminal.result(CheckResult(ResultLevel.FAIL, "Service", "could not start"))
             return 1
-        result = self._post_install_check()
+        port = self._installed_port()
+        result = self._post_install_check(port=port)
         if result == 0 and self.terminal.confirm("Open guided configuration now?", default=True):
-            result = self._foreground(("/usr/local/bin/pitblu-core-config",))
+            result = self._foreground(("/usr/local/bin/pitblu-core-config", "--port", str(port)))
         return result
 
     def _deployment_script(self) -> Path:
@@ -179,7 +180,16 @@ class InstallApplication:
         self.terminal.result(CheckResult(ResultLevel.PASS, "Dependencies", "installed"))
         return True
 
-    def _post_install_check(self) -> int:
+    def _installed_port(self) -> int:
+        try:
+            port = int((self._deployment_root / "current" / "api-port").read_text().strip())
+        except (OSError, ValueError):
+            raise ApiError("Could not read the validated installation API port") from None
+        if not 1 <= port <= 65535:
+            raise ApiError("The validated installation API port is invalid")
+        return port
+
+    def _post_install_check(self, *, port: int) -> int:
         self.terminal.heading("Post-install checks")
         checks = service_checks(self._commands)
         version = self._commands.run(
@@ -200,7 +210,7 @@ class InstallApplication:
             )
         )
         try:
-            ApiClient().wait_for_health()
+            ApiClient(port=port).wait_for_health()
             checks.append(CheckResult(ResultLevel.PASS, "Local API", "healthy"))
         except ApiError as exc:
             checks.append(CheckResult(ResultLevel.FAIL, "Local API", str(exc)))

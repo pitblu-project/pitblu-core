@@ -6,7 +6,7 @@ from pitblu_core.models import DeviceSnapshot, ProbeReading, TelemetrySource, ut
 from pitblu_core.telemetry import TelemetryState
 
 
-def _snapshot(*, communication: bool, present: bool = True) -> DeviceSnapshot:
+def _snapshot(*, communication: bool, present: bool = True, sequence: int = 1) -> DeviceSnapshot:
     observed_at = utc_now()
     probe = ProbeReading(
         1,
@@ -14,7 +14,7 @@ def _snapshot(*, communication: bool, present: bool = True) -> DeviceSnapshot:
         present if communication else False,
         20.0 if communication and present else None,
         observed_at,
-        1,
+        sequence,
         TelemetrySource.PHYSICAL,
         None if communication else "read_failed",
     )
@@ -24,7 +24,7 @@ def _snapshot(*, communication: bool, present: bool = True) -> DeviceSnapshot:
         None,
         False,
         observed_at,
-        1,
+        sequence,
         TelemetrySource.PHYSICAL,
         successful_communication_at=observed_at if communication else None,
     )
@@ -43,7 +43,7 @@ def test_heartbeat_requires_explicit_success_and_ages_without_reconnecting() -> 
         ]
         assert len(unknown_events) == 1
 
-        successful = _snapshot(communication=True, present=False)
+        successful = _snapshot(communication=True, present=False, sequence=2)
         await state.record("device", successful)
         heartbeat = state.heartbeat("device", desired_state="connected")
         assert heartbeat["status"] == "healthy"

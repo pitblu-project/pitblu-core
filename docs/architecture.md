@@ -40,8 +40,10 @@ models carry one to four probe readings, battery state, UTC observation times, m
 numbers and a physical or simulated source marker.
 
 The discovery supervisor remains active but schedules finite scans. Its defaults are a five-second
-scan, a 15-second interval while a device is missing and a 60-second background interval while an
-adapter is connected. This is continuous supervision, not uninterrupted radio scanning.
+scan and a 15-second interval while a device is missing. While connected, the
+supervisor sleeps at the configured connected interval but does not scan. Recovery
+also takes priority over background discovery. Manual scans require no active link.
+This prevents discovery from starving probe acquisition.
 
 Desired connection state is separate from the observed state. The observed states are discovered,
 connecting, initialising, connected, polling, degraded, backoff, disconnected and unsupported.
@@ -66,7 +68,8 @@ Write-only integration secrets use dedicated endpoints and never appear in confi
 responses.
 
 Successful snapshots enter `TelemetryState`, which owns current in-memory state and per-probe and
-battery freshness. Each acquisition timestamp is separate from the assembled snapshot time.
+battery freshness. Each acquisition timestamp is separate from the assembled snapshot time. Freshness
+uses monotonic acquisition deadlines; UTC observation timestamps are for reporting.
 It emits immutable canonical events through a bounded `EventBus`. Recent REST history,
 authenticated SSE subscribers and the optional MQTT publisher consume that same event type. Slow
 subscribers have bounded queues and lose their oldest queued event rather than blocking device

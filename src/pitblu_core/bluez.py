@@ -5,7 +5,11 @@ import os
 import re
 import sys
 
-from pitblu_core.adapters.base import AdapterError
+from pitblu_core.adapter_errors import AdapterError
+
+
+class RegisteredDeviceMissing(AdapterError):
+    """BlueZ has no record of this identity (not a failed link release)."""
 
 
 async def _command(action: str, identity: str) -> bytes:
@@ -21,6 +25,17 @@ async def _command(action: str, identity: str) -> bytes:
     )
     try:
         output, _ = await asyncio.wait_for(process.communicate(), timeout=7)
+        # Only recognise an explicit missing-record response from the info command.
+        # Other failures (adapter offline, permission denied, timeout) remain errors.
+        if action == "info" and any(
+            line.strip()
+            in {
+                f"Device {identity} not available".encode(),
+                f"Device {identity.upper()} not available".encode(),
+            }
+            for line in output.splitlines()
+        ):
+            raise RegisteredDeviceMissing("registered-device BlueZ record missing")
         if process.returncode != 0:
             raise AdapterError("registered-device BlueZ command failed")
         return output
@@ -48,7 +63,11 @@ async def release_registered_connection(
     ):
         return False
     try:
-        connected = _reported_connected(await _command("info", identity))
+        try:
+            connected = _reported_connected(await _command("info", identity))
+        except RegisteredDeviceMissing:
+            # Rediscovery is safe, but absence cannot confirm release of a known live link.
+            return False
         if connected is not True:
             return confirm_disconnected and connected is False
         await _command("disconnect", identity)

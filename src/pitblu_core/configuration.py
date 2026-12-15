@@ -102,7 +102,9 @@ _DESCRIPTIONS = {
     "auth.mode": "Bearer-token authentication mode.",
     "bluetooth.scan_duration": "Duration of each BLE scan in seconds.",
     "bluetooth.missing_scan_interval": "Scan interval while a device is missing.",
-    "bluetooth.connected_scan_interval": "Background scan interval while connected.",
+    "bluetooth.connected_scan_interval": (
+        "Discovery supervisor check interval while connected (scans suppressed)."
+    ),
     "bluetooth.connect_timeout": "BLE connection deadline in seconds.",
     "bluetooth.initialise_timeout": "Weber initialisation deadline in seconds.",
     "bluetooth.read_timeout": "Individual GATT read deadline in seconds.",

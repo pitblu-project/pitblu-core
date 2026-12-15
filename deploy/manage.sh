@@ -24,7 +24,7 @@ done
 if [[ -e "$app/current" && ! -L "$app/current" ]]; then
     fail 'current must be a managed release symlink.'
 fi
-for program in python3 systemctl runuser bluetoothctl flock; do
+for program in python3 systemctl systemd-run runuser bluetoothctl flock; do
     command -v "$program" >/dev/null || fail "Missing prerequisite: $program"
 done
 exec 9>/run/lock/pitblu-core-deploy.lock
@@ -159,8 +159,21 @@ if [[ "$action" == upgrade ]]; then
 else
     runuser -u pitblu-core -- "$release/venv/bin/pitblu-state" bootstrap "$state/state.sqlite3"
 fi
-runuser -u pitblu-core -- env PITBLU_MANAGED=true PITBLU_CONFIG_FILE="$config/config.yaml" \
-    "$release/venv/bin/pitblu-state" validate "$state/state.sqlite3"
+# Use systemd itself to parse EnvironmentFile (never source it as shell code).
+# Match the service's fixed environment; the file overrides these defaults.
+port=$(systemd-run --quiet --wait --pipe --collect \
+    --property=User=pitblu-core --property=Group=pitblu-core \
+    --property=SupplementaryGroups=bluetooth \
+    --property="WorkingDirectory=$state" \
+    --property="EnvironmentFile=-$config/environment" \
+    --setenv=PITBLU_MANAGED=true \
+    --setenv="PITBLU_CONFIG_FILE=$config/config.yaml" \
+    --setenv="PITBLU_DATABASE_PATH=$state/state.sqlite3" \
+    --setenv=PYTHONDONTWRITEBYTECODE=1 --setenv=PYTHONUNBUFFERED=1 \
+    "$release/venv/bin/pitblu-state" runtime-port "$state/state.sqlite3")
+[[ "$port" =~ ^[0-9]{1,5}$ ]] && (( port >= 1 && port <= 65535 )) || fail 'Invalid effective API port.'
+printf '%s\n' "$port" > "$release/api-port"
+chmod 0644 "$release/api-port"
 ln -sfn "$release" "$app/current"
 install_launcher_link "$install_launcher" "$app/current/venv/bin/pitblu-core-install"
 install_launcher_link "$config_launcher" "$app/current/venv/bin/pitblu-core-config"

@@ -417,6 +417,10 @@ def create_app(
     ) -> dict[str, object]:
         return service.start_connection_operation(device_id, action)
 
+    @app.get("/api/v1/devices/{device_id}/snapshot")
+    async def device_snapshot(device_id: str, _auth: protected) -> dict[str, object]:
+        return service.snapshot(device_id)
+
     @app.get("/api/v1/devices/{device_id}/probes")
     async def probes(device_id: str, _auth: protected) -> list[dict[str, object]]:
         return service.probes(device_id)

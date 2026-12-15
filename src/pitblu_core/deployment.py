@@ -66,7 +66,7 @@ def bootstrap(database: Path) -> None:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=("bootstrap", "backup", "validate"))
+    parser.add_argument("action", choices=("bootstrap", "backup", "validate", "runtime-port"))
     parser.add_argument("database", type=Path)
     parser.add_argument("destination", nargs="?", type=Path)
     args = parser.parse_args()
@@ -79,15 +79,19 @@ def main() -> None:
         backup_database(args.database, args.destination)
         print("Database backup verified.")
     else:
-        if not args.database.is_file():
+        database = Path(os.environ.get("PITBLU_DATABASE_PATH", str(args.database)))
+        if not database.is_file():
             parser.error("validation requires an existing database")
-        store = AdministrativeStore(args.database)
+        store = AdministrativeStore(database)
         try:
-            startup_configuration(store, os.environ)
+            configuration = startup_configuration(store, os.environ)
         except Exception:
             raise SystemExit(
                 "Managed startup configuration is invalid; no values are displayed."
             ) from None
         finally:
             store.close()
-        print("Managed startup configuration validated.")
+        if args.action == "runtime-port":
+            print(configuration.config.server.port)
+        else:
+            print("Managed startup configuration validated.")

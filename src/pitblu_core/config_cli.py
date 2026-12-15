@@ -699,7 +699,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="pitblu-core-config")
     parser.add_argument("--port", type=int, default=8080, help="local API port (default: 8080)")
     subcommands = parser.add_subparsers(dest="command")
-    subcommands.add_parser("check", help="run the canonical support and diagnostics checks")
+    subcommands.add_parser("check", aliases=["doctor"], help="run support and diagnostics checks")
     subcommands.add_parser("show", help="show the effective non-secret configuration")
     igrill = subcommands.add_parser("igrill", help="scan, register and manage an iGrill")
     igrill_actions = igrill.add_subparsers(dest="igrill_action")
@@ -719,7 +719,7 @@ def main(arguments: Sequence[str] | None = None) -> int:
     try:
         if args.command is None:
             return application.menu(port=args.port)
-        if args.command == "check":
+        if args.command in {"check", "doctor"}:
             return application.check(port=args.port)
         if args.command == "show":
             return application.show(port=args.port)

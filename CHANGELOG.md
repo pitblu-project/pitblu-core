@@ -3,6 +3,20 @@
 Git tags and GitHub releases identify the published versions. This file
 summarises changes that matter to users.
 
+## [1.2.0] - 2026-12-15 (pre-release; hardware acceptance pending)
+
+- Resume automatic recovery when re-enabled; make connection events authoritative.
+- Protect live polling from discovery, and keep bounded, expiring opaque selections.
+- Measure probe, battery and heartbeat freshness with monotonic acquisition deadlines.
+- Allow rediscovery after an explicitly missing BlueZ record without assuming release.
+- Signal slow SSE consumer overflow and close the stream for REST resynchronisation.
+- Distinguish unknown probe presence from a confirmed unplugged probe.
+- Validate the full systemd startup environment and use the effective API port in setup.
+- Add an atomic device snapshot endpoint, diagnostic counters and `doctor` CLI alias.
+- Remove an adapter/BlueZ import cycle.
+
+See [release notes](docs/v1.2.0-release-notes.md) and [review resolution](docs/reviews/1.2.0-review-resolution.md).
+
 ## [1.1.0] - 2026-12-06
 
 - Preserve thermometer identity during recovery and release, report failed

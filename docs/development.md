@@ -13,7 +13,7 @@ New adapters require success/failure/no-probe/simulation tests and must document
 in [the heartbeat guide](thermometer-heartbeat.md).
 
 Use an isolated Python 3.11, 3.12 or 3.13 virtual environment. CI runs on all three
-versions. This guide targets v1.1.0. See [release status](release-status.md) for
+versions. This guide targets v1.2.0. See [release status](release-status.md) for
 validation and [the Pi test record](physical-evidence.md) for historical evidence.
 
 ## Setup and checks

@@ -365,7 +365,7 @@ def test_serial_read_delays_preserve_probe_observation_times_and_poll_health(
         candidate = (await subject.discover(1))[0]
         await subject.connect(candidate)
         bus = EventBus()
-        telemetry = TelemetryState(bus, clock=now)
+        telemetry = TelemetryState(bus, clock=now, monotonic_clock=lambda: ticks)
         sleeps = 0
 
         async def one_cycle(_delay: float) -> None:

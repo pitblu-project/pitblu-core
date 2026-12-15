@@ -133,11 +133,16 @@ class EventBus:
                     await asyncio.gather(pending, stopping, return_exceptions=True)
                 if self._streams_closed.is_set():
                     return
+                if pending in done:
+                    queue.task_done()
+                if queue.discard_pending_after_overflow():
+                    # Closing forces clients to fetch current REST state on reconnect.
+                    yield "event: resync.required\ndata: {}\n\n"
+                    return
                 if pending not in done:
                     yield ": heartbeat\n\n"
                     continue
                 event = pending.result()
-                queue.task_done()
                 payload = event.model_dump_json(by_alias=True)
                 yield f"id: {event.event_id}\nevent: {event.type.value}\ndata: {payload}\n\n"
 

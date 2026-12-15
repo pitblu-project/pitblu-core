@@ -5,19 +5,19 @@ the Raspberry Pi console or an interactive SSH session. Neither tool needs to ru
 privileged action is shown and delegated to `sudo` as a fixed command.
 
 The terminal tools have automated coverage. The [release status](release-status.md)
-records validation for v1.1.0 and links to earlier physical evidence.
+records validation for v1.2.0 and links to earlier physical evidence.
 
 ## Install or upgrade
 
 Follow the [installation guide](installation.md) to get the exact published
-v1.1.0 source and check prerequisites. Then start the guided installer:
+v1.2.0 source and check prerequisites. Then start the guided installer:
 
 ```bash
 ./pitblu-core-install install
 ```
 
 For an existing installation, run `./pitblu-core-install upgrade` from the
-same v1.1.0 checkout. The command also accepts these subcommands:
+same v1.2.0 checkout. The command also accepts these subcommands:
 
 ```text
 pitblu-core-install check     check host support and packages
@@ -144,3 +144,6 @@ backup, upgrade, rollback, uninstall and recovery as documented in
 launcher because there is no service to configure, while preserving `pitblu-core-install` and all
 managed data. The preserved launcher can check the host and direct a recovery operator back to a
 fresh GitHub checkout; it is not a substitute for reviewed release source.
+
+`pitblu-core-config doctor` is an alias of the existing support check. For a custom
+API port, use `pitblu-core-config --port PORT doctor`.

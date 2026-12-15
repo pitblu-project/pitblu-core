@@ -4,7 +4,7 @@ For a complete client-development handoff, see the
 [frontend and AI integration guide](frontend-integration.md), including request and
 response shapes, workflows, browser constraints and current implementation caveats.
 
-Use REST for administration and current readings in v1.1.0.
+Use REST for administration and current readings in v1.2.0.
 Live events use [SSE](sse.md), and optional broker telemetry uses [MQTT](mqtt.md).
 OpenAPI and interactive documentation are generated at `/openapi.json` and
 `/docs`. The package default listens only on `127.0.0.1:8080`.
@@ -29,11 +29,12 @@ values are never included in validation details.
 | `GET /api/v1/diagnostics` | Same safe status result, including failure codes. |
 | `GET /api/v1/events/operations` | Up to 100 persistent operational/configuration events. |
 | `GET /api/v1/bluetooth` | Adapter availability, connection and physical/simulated source. |
-| `POST /api/v1/scans` | Starts a scan operation and returns HTTP 202. |
+| `POST /api/v1/scans` | Starts a scan operation and returns HTTP 202; 409 while connected. |
 | `GET /api/v1/scans/{scanId}` | Operation state and supported temporary discovery results. |
 | `GET`, `POST /api/v1/devices` | Lists or registers explicitly selected devices. |
 | `GET`, `PATCH`, `DELETE /api/v1/devices/{deviceId}` | Manages one registered device. |
 | `POST /api/v1/devices/{deviceId}/{action}` | Starts `connect`, `disconnect` or `reconnect`; HTTP 202. |
+| `GET /api/v1/devices/{deviceId}/snapshot` | Atomic per-device state, heartbeat, probes, battery and sessionId. |
 | `GET /api/v1/devices/{deviceId}/probes` | Current probe state, including freshness. |
 | `GET /api/v1/devices/{deviceId}/battery` | Current battery state, including freshness. |
 | `GET /api/v1/operations[/{operationId}]` | Up to 100 recent persistent operation records. |
@@ -58,7 +59,11 @@ share an adapter lock. Another registered device cannot acquire an already-owned
 Registrations store protected hardware identity separately from public fields.
 Automatic recovery matches that identity and restores one adapter owner at a time.
 Disabling `automaticReconnection` cancels a waiting retry. An attempt already in progress
-can finish, and an established link stays connected. Manual operations take precedence.
+can finish, and an established link stays connected. Re-enabling reconnect resumes
+recovery if the device still owns (or can acquire) the adapter and desires connection.
+Manual operations take precedence. Background scans pause while connected or recovering;
+manual scans require no active link. Discovery selections remain valid for five minutes
+after the last sighting, subject to bounded-cache eviction.
 
 `connect` can reuse the current link when the requested thermometer already has a running
 poller. When polling has stopped, Connect must restore sampling before reporting success.
@@ -101,3 +106,8 @@ invalidates the battery result. Stale resources keep their observation metadata,
 Out-of-range V202 temperatures are unavailable with `errorCode: "temperature_out_of_range"`
 and produce no temperature events. The recognised unplugged response still reports
 `present: false`.
+
+Probe REST, SSE and MQTT availability now include `presence` with values `present`,
+`absent` or `unknown`. Failed and stale observations are unknown, even if the legacy
+boolean `present` is false. Freshness is measured on a monotonic clock; UTC times
+are reporting metadata. Use sequence order within a session to tolerate clock adjustments.
