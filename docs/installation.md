@@ -11,17 +11,26 @@ same iGrill.
 
 ## Get the v1.2.0 source
 
-For the unpublished v1.2.0 source bundle, transfer the ZIP to the Pi, unpack it
-in a new directory and run the installer from its root:
+Download `pitblu-core-v1.2.0-source.zip` and `SHA256SUMS` from the
+[v1.2.0 pre-release](https://github.com/pitblu-project/pitblu-core/releases/tag/v1.2.0).
+Hardware acceptance is pending. Transfer both files to the Pi, verify the checksum,
+unpack into a new directory and run the installer from its root:
 
 ```bash
+sha256sum --check SHA256SUMS
 unzip pitblu-core-v1.2.0-source.zip
 cd pitblu-core-1.2.0
 ./pitblu-core-install check
 ```
 
-Once v1.2.0 is published, an explicitly tagged Git checkout is also supported.
-Do not assume a GitHub tag exists until publication has been confirmed.
+An explicitly tagged Git checkout is also supported:
+
+```bash
+git clone --branch v1.2.0 --depth 1 https://github.com/pitblu-project/pitblu-core.git
+cd pitblu-core
+./pitblu-core-install check
+```
+
 The check reports hardware, Python, dependencies and Bluetooth state without
 changing the installation.
 
