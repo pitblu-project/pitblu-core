@@ -19,7 +19,7 @@ thermometer and not a controller for your barbecue.
 - Start automatically when a properly installed Pi starts.
 - Share live readings with a separate application.
 
-This guide covers v1.2.0.
+This guide covers v1.3.0.
 
 ## What will I see on my phone?
 

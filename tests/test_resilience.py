@@ -1,7 +1,7 @@
 import asyncio
 from collections.abc import Callable
 from dataclasses import replace
-from datetime import timedelta
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -529,6 +529,82 @@ def test_shutdown_cancels_inflight_scan_and_rejects_new_commands() -> None:
         with pytest.raises(StateConflictError, match="stopping"):
             service.start_scan(1)
         store.close()
+
+    asyncio.run(exercise())
+
+
+def test_hung_connection_attempt_releases_the_lock_and_retries(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    class Adapter(SimulatedIGrillAdapter):
+        attempts = 0
+
+        async def connect(self, device: DiscoveredDevice) -> datetime | None:
+            self.attempts += 1
+            if self.attempts == 1:
+                await asyncio.Event().wait()
+            return await super().connect(device)
+
+    async def exercise() -> None:
+        async def quick_backoff(_delay: float) -> None:
+            await asyncio.sleep(0)
+
+        adapter = Adapter()
+        store = AdministrativeStore()
+        service = AdministrationService(
+            adapter, store, sleep=quick_backoff, connection_attempt_timeout=0.05
+        )
+        try:
+            device = await register(service)
+            attempt = service.start_connection_operation(device, "connect")
+            operation_id = str(attempt["operationId"])
+            async with asyncio.timeout(2):
+                while service.operation(operation_id)["status"] != "failed":
+                    await asyncio.sleep(0.005)
+                while service.device(device)["observedState"] != "polling":
+                    await asyncio.sleep(0.005)
+            assert adapter.attempts == 2
+            assert service.operation(operation_id)["errorCode"] == "device_operation_failed"
+            assert service.diagnostics()["failureStage"] is None
+        finally:
+            await service.close()
+            store.close()
+
+    asyncio.run(exercise())
+    assert "device operation deadline exceeded" in caplog.text
+    assert "connect_initialise" in caplog.text
+
+
+def test_shutdown_budget_survives_a_scan_that_delays_cancellation() -> None:
+    async def exercise() -> None:
+        entered = asyncio.Event()
+        release = asyncio.Event()
+        adapter = SimulatedIGrillAdapter()
+
+        async def scan(duration: float) -> tuple[DiscoveredDevice, ...]:
+            entered.set()
+            try:
+                await asyncio.Event().wait()
+            except asyncio.CancelledError:
+                await release.wait()
+                raise
+            return ()
+
+        adapter.discover = scan  # type: ignore[method-assign]
+        store = AdministrativeStore()
+        service = AdministrationService(adapter, store, shutdown_timeout=0.03)
+        operation = service.start_scan(1)
+        tasks = tuple(service._tasks)
+        try:
+            async with asyncio.timeout(1):
+                await entered.wait()
+                await service.close()
+            assert service.operation(str(operation["operationId"]))["status"] == "failed"
+            assert service.operation(str(operation["operationId"]))["errorCode"] == "interrupted"
+        finally:
+            release.set()
+            await asyncio.gather(*tasks, return_exceptions=True)
+            store.close()
 
     asyncio.run(exercise())
 

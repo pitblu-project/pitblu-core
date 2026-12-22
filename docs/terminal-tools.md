@@ -5,19 +5,19 @@ the Raspberry Pi console or an interactive SSH session. Neither tool needs to ru
 privileged action is shown and delegated to `sudo` as a fixed command.
 
 The terminal tools have automated coverage. The [release status](release-status.md)
-records validation for v1.2.0 and links to earlier physical evidence.
+records validation for v1.3.0 and links to earlier physical evidence.
 
 ## Install or upgrade
 
 Follow the [installation guide](installation.md) to get the exact published
-v1.2.0 source and check prerequisites. Then start the guided installer:
+v1.3.0 source and check prerequisites. Then start the guided installer:
 
 ```bash
 ./pitblu-core-install install
 ```
 
 For an existing installation, run `./pitblu-core-install upgrade` from the
-same v1.2.0 checkout. The command also accepts these subcommands:
+same v1.3.0 checkout. The command also accepts these subcommands:
 
 ```text
 pitblu-core-install check     check host support and packages

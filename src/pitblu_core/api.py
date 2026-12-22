@@ -133,6 +133,13 @@ def create_app(
         scan_duration=config.config.bluetooth.scan_duration,
         missing_scan_interval=config.config.bluetooth.missing_scan_interval,
         connected_scan_interval=config.config.bluetooth.connected_scan_interval,
+        connection_attempt_timeout=(
+            50
+            + 2 * startup.bluetooth.scan_duration
+            + startup.bluetooth.connect_timeout
+            + 3 * startup.bluetooth.initialise_timeout
+            + 5 * startup.bluetooth.read_timeout
+        ),
     )
     tokens = AdministratorTokens(database)
     host_diagnostics = HostDiagnostics()

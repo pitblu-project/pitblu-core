@@ -4,7 +4,7 @@ For a complete client-development handoff, see the
 [frontend and AI integration guide](frontend-integration.md), including request and
 response shapes, workflows, browser constraints and current implementation caveats.
 
-Use REST for administration and current readings in v1.2.0.
+Use REST for administration and current readings in v1.3.0.
 Live events use [SSE](sse.md), and optional broker telemetry uses [MQTT](mqtt.md).
 OpenAPI and interactive documentation are generated at `/openapi.json` and
 `/docs`. The package default listens only on `127.0.0.1:8080`.

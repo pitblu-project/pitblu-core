@@ -57,6 +57,8 @@ def test_release_failure_is_safe(monkeypatch: pytest.MonkeyPatch) -> None:
 
     monkeypatch.setattr(sys, "platform", "linux")
     monkeypatch.setattr(bluez, "_command", connected)
+    monkeypatch.setattr(bluez, "_RELEASE_CONFIRM_TIMEOUT", 0.02)
+    monkeypatch.setattr(bluez, "_RELEASE_CONFIRM_INTERVAL", 0.005)
     with pytest.raises(AdapterError, match="could not be released"):
         asyncio.run(bluez.release_registered_connection(IDENTITY))
 
@@ -67,6 +69,23 @@ def test_release_failure_is_safe(monkeypatch: pytest.MonkeyPatch) -> None:
     with pytest.raises(AdapterError, match="recovery unavailable") as error:
         asyncio.run(bluez.release_registered_connection(IDENTITY))
     assert IDENTITY not in str(error.value)
+
+
+def test_registered_link_may_clear_after_disconnect_returns(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    answers = iter([b"Connected: yes", b"", b"Connected: yes", b"Connected: no"])
+    calls = []
+
+    async def command(action: str, identity: str) -> bytes:
+        calls.append((action, identity))
+        return next(answers)
+
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.setattr(bluez, "_command", command)
+    monkeypatch.setattr(bluez, "_RELEASE_CONFIRM_INTERVAL", 0)
+    assert asyncio.run(bluez.release_registered_connection(IDENTITY))
+    assert calls == [(action, IDENTITY) for action in ("info", "disconnect", "info", "info")]
 
 
 def test_disconnect_confirmation_requires_explicit_bluez_status(

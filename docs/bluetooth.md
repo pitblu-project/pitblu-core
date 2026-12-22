@@ -1,6 +1,6 @@
 # Bluetooth protocol notes
 
-Current v1.2.0 protocol and adapter behaviour. Retained protocol evidence and
+Current v1.3.0 protocol and adapter behaviour. Retained protocol evidence and
 third-party attribution are documented in [provenance](provenance.md).
 
 ## Confirmed protocol and remaining uncertainty

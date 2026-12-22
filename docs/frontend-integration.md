@@ -1,6 +1,6 @@
 # pitblu-core integration contract for pitblu-app
 
-Contract baseline is **v1.2.0**. See [release status](release-status.md) for the
+Contract baseline is **v1.3.0**. See [release status](release-status.md) for the
 validation of this version and links to earlier physical test records.
 
 ## 1. Purpose and architecture
@@ -260,7 +260,11 @@ MQTT disabled is `{"state":"disabled"}`; otherwise fields are `state`, cumulativ
 a live countdown). States include starting/connecting/connected/backoff/stopped.
 Device-runtime fields are `stopping`, `connected`, `pollingTasks`, `recoveryTasks`,
 `pendingOperations`, `errorCode`, `failureStage`, `failureType`, `failureDetail`,
-`discoveryErrorCode`, `uptimeSeconds`, `recoveryAttempts`, `pollFailures`.
+`discoveryErrorCode`, `uptimeSeconds`, `recoveryAttempts`, `pollFailures`,
+and `connectionProgress`. Each in-progress operation includes `operationId`,
+`deviceId`, `stage`, and `stageSeconds`. An empty list means there is no
+active connection operation. Continue to use the thermometer heartbeat and per-probe
+freshness to determine whether physical readings are current.
 
 Top-level `status=ok` and `/ready` 200 do not prove thermometer availability: readiness
 currently checks only enabled MQTT connectivity. Status and diagnostics expose

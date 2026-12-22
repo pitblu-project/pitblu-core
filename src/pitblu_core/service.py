@@ -96,11 +96,14 @@ class AdministrationService:
         missing_scan_interval: float = 15,
         connected_scan_interval: float = 60,
         shutdown_timeout: float = 10,
+        connection_attempt_timeout: float = 150,
         sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
         clock: Callable[[], float] = monotonic,
     ) -> None:
         if poll_interval <= 0:
             raise ValueError("poll interval must be positive")
+        if connection_attempt_timeout <= 0:
+            raise ValueError("connection attempt timeout must be positive")
         self.adapter = adapter
         self.store = store
         self.telemetry = telemetry or TelemetryState(EventBus())
@@ -116,6 +119,7 @@ class AdministrationService:
         self._recoveries: dict[str, asyncio.Task[None]] = {}
         self._recovery_attempts: set[str] = set()
         self._backoffs: dict[str, BackoffPolicy] = {}
+        self._connection_progress: dict[str, tuple[str, str, float]] = {}
         self._active: dict[str, dict[str, object]] = {}
         self._deleting: set[str] = set()
         self._io_lock = asyncio.Lock()
@@ -132,6 +136,7 @@ class AdministrationService:
         self._discovery_task: asyncio.Task[None] | None = None
         self.discovery_error: str | None = None
         self.shutdown_timeout = shutdown_timeout
+        self.connection_attempt_timeout = connection_attempt_timeout
         self._started_at = self._clock()
         self._recovery_attempt_count = 0
         self._poll_failure_count = 0
@@ -483,7 +488,8 @@ class AdministrationService:
 
     async def _cleanup_connection_attempt(self, device_id: str) -> None:
         with contextlib.suppress(Exception):
-            await self._release_link(device_id)
+            async with asyncio.timeout(self.shutdown_timeout):
+                await self._release_link(device_id)
         observed = "degraded" if self.adapter.is_connected else "disconnected"
         self.store.update_device(device_id, {"observed_state": observed})
         await self.telemetry.connection(device_id, observed)
@@ -508,126 +514,156 @@ class AdministrationService:
             return
         stage = "prepare"
         connection_started = False
+        started = monotonic()
+        stage_started = started
+        operation_id = str(operation["operation_id"])
+        self._connection_progress[operation_id] = (device_id, stage, stage_started)
+
+        def set_stage(next_stage: str) -> None:
+            nonlocal stage, stage_started
+            now = monotonic()
+            logging.getLogger(__name__).info(
+                json.dumps(
+                    {
+                        "event": "device_connection_stage",
+                        "deviceId": device_id,
+                        "operationId": operation_id,
+                        "finishedStage": stage,
+                        "stageSeconds": round(now - stage_started, 3),
+                        "stage": next_stage,
+                    }
+                )
+            )
+            stage, stage_started = next_stage, now
+            self._connection_progress[operation_id] = (device_id, stage, stage_started)
+
+        deadline = asyncio.timeout(self.connection_attempt_timeout)
         try:
-            if not recovering:
-                await self._stop_recovery(device_id)
-            if action == "disconnect":
-                stage = "disconnect"
-                await self._release_link(device_id)
-                if self._owner == device_id:
-                    self._candidates.pop(str(row["discovery_id"]), None)
-                    self._owner = None
-                await self._record_disconnect(device_id)
-            else:
-                poller = self._polling_tasks.get(device_id)
-                if (
-                    action == "connect"
-                    and self._connected_device == device_id
-                    and self.adapter.is_connected
-                    and poller is not None
-                    and not poller.done()
-                    and not poller.cancelling()
-                ):
-                    self._finish(operation)
-                    return
-                await self.telemetry.heartbeat_expected(device_id)
-                if action == "reconnect":
-                    stage = "disconnect"
+            async with deadline:
+                if not recovering:
+                    await self._stop_recovery(device_id)
+                if action == "disconnect":
+                    set_stage("disconnect")
                     await self._release_link(device_id)
-                    async with self._io_lock:
-                        identity = row.get("identity")
-                        if isinstance(identity, str):
-                            # Bleak may have disconnected its client while BlueZ still
-                            # owns the registered link. Release only that identity
-                            # before resolving a fresh discovery candidate.
-                            stage = "bluez_release"
-                            await self.adapter.recover_registered(identity)
+                    if self._owner == device_id:
+                        self._candidates.pop(str(row["discovery_id"]), None)
+                        self._owner = None
+                    await self._record_disconnect(device_id)
                 else:
-                    await self._stop_polling(device_id)
-                # Discovery replaces the adapter's candidate cache. Keep resolution and
-                # connection atomic so background scans cannot invalidate the selection.
-                async with self._io_lock:
-                    stage = "discovery"
-                    # A BLEDevice resolved before disconnect can refer to an obsolete
-                    # BlueZ object. Re-resolve reconnects; explicit Disconnect also
-                    # invalidates its cached candidate before the next Connect.
-                    candidate = (
-                        None
-                        if action == "reconnect" and row.get("identity") is not None
-                        else self._candidates.get(str(row["discovery_id"]))
-                    )
-                    if candidate is None:
-                        candidates = await self.adapter.discover(self.scan_duration)
-                        self._remember_candidates(candidates)
-                        identity = row.get("identity")
-                        if identity is not None:
-                            candidate = next(
-                                (item for item in candidates if item._identity == identity), None
-                            )
-                        if candidate is None and isinstance(identity, str):
-                            stage = "bluez_release"
-                            released = await self.adapter.recover_registered(identity)
-                            if released:
-                                stage = "rediscovery"
-                                candidates = await self.adapter.discover(self.scan_duration)
-                                self._remember_candidates(candidates)
+                    poller = self._polling_tasks.get(device_id)
+                    if (
+                        action == "connect"
+                        and self._connected_device == device_id
+                        and self.adapter.is_connected
+                        and poller is not None
+                        and not poller.done()
+                        and not poller.cancelling()
+                    ):
+                        self._finish(operation)
+                        return
+                    await self.telemetry.heartbeat_expected(device_id)
+                    if action == "reconnect":
+                        set_stage("disconnect")
+                        await self._release_link(device_id)
+                        async with self._io_lock:
+                            identity = row.get("identity")
+                            if isinstance(identity, str):
+                                # Bleak may have disconnected its client while BlueZ still
+                                # owns the registered link. Release only that identity
+                                # before resolving a fresh discovery candidate.
+                                set_stage("bluez_release")
+                                await self.adapter.recover_registered(identity)
+                    else:
+                        await self._stop_polling(device_id)
+                    # Discovery replaces the adapter's candidate cache. Keep resolution and
+                    # connection atomic so background scans cannot invalidate the selection.
+                    async with self._io_lock:
+                        set_stage("discovery")
+                        # A BLEDevice resolved before disconnect can refer to an obsolete
+                        # BlueZ object. Re-resolve reconnects; explicit Disconnect also
+                        # invalidates its cached candidate before the next Connect.
+                        candidate = (
+                            None
+                            if action == "reconnect" and row.get("identity") is not None
+                            else self._candidates.get(str(row["discovery_id"]))
+                        )
+                        if candidate is None:
+                            candidates = await self.adapter.discover(self.scan_duration)
+                            self._remember_candidates(candidates)
+                            identity = row.get("identity")
+                            if identity is not None:
                                 candidate = next(
                                     (item for item in candidates if item._identity == identity),
                                     None,
                                 )
-                        if candidate is None:
-                            stage = "registered_identity_missing"
-                            raise StateConflictError(
-                                "registered identity not found; legacy registrations require "
-                                "a fresh scan and explicit selection"
+                            if candidate is None and isinstance(identity, str):
+                                set_stage("bluez_release")
+                                released = await self.adapter.recover_registered(identity)
+                                if released:
+                                    set_stage("rediscovery")
+                                    candidates = await self.adapter.discover(self.scan_duration)
+                                    self._remember_candidates(candidates)
+                                    candidate = next(
+                                        (item for item in candidates if item._identity == identity),
+                                        None,
+                                    )
+                            if candidate is None:
+                                set_stage("registered_identity_missing")
+                                raise StateConflictError(
+                                    "registered identity not found; legacy registrations require "
+                                    "a fresh scan and explicit selection"
+                                )
+                            self.store.update_device(
+                                device_id, {"discovery_id": candidate.discovery_id}
                             )
+                        machine = ConnectionStateMachine()
+                        machine.discovered()
+                        machine.request_connect(force=action == "reconnect")
+                        machine.transition(ConnectionState.INITIALISING)
                         self.store.update_device(
-                            device_id, {"discovery_id": candidate.discovery_id}
+                            device_id, {"observed_state": machine.observed.value}
                         )
-                    machine = ConnectionStateMachine()
-                    machine.discovered()
-                    machine.request_connect(force=action == "reconnect")
-                    machine.transition(ConnectionState.INITIALISING)
-                    self.store.update_device(device_id, {"observed_state": machine.observed.value})
-                    await self.telemetry.connection(device_id, machine.observed.value)
-                    stage = "connect_initialise"
-                    connection_started = True
-                    initialised_at = await self.adapter.connect(candidate)
-                    machine.transition(ConnectionState.CONNECTED)
-                    self.store.update_device(device_id, {"observed_state": machine.observed.value})
-                    await self.telemetry.connection(device_id, machine.observed.value)
-                    if initialised_at is not None:
-                        await self.telemetry.communication_succeeded(
-                            device_id,
-                            initialised_at,
-                            self.adapter.source,
-                            monotonic_at=monotonic(),
+                        await self.telemetry.connection(device_id, machine.observed.value)
+                        set_stage("connect_initialise")
+                        connection_started = True
+                        initialised_at = await self.adapter.connect(candidate)
+                        machine.transition(ConnectionState.CONNECTED)
+                        self.store.update_device(
+                            device_id, {"observed_state": machine.observed.value}
                         )
-                    stage = "initial_read"
-                    snapshot = await self.adapter.read_snapshot()
-                    if not self.adapter.is_connected:
-                        raise AdapterError("BLE connection dropped during initial snapshot")
-                if recovering and (
-                    device_id in self._deleting or self._active_operation(device_id)
-                ):
-                    # Mark cancellation before cleanup so an administrative waiter
-                    # does not inject another cancellation during link release.
-                    task = asyncio.current_task()
-                    assert task is not None
-                    task.cancel()
-                    await asyncio.sleep(0)
-                stage = "record_snapshot"
-                valid = await self.telemetry.record(device_id, snapshot)
-                self._connected_device = device_id
-                self.last_error = None
-                self.last_failure_stage = None
-                self.last_failure_type = None
-                self.last_failure_detail = None
-                machine.transition(ConnectionState.POLLING)
-                self._start_polling(device_id)
-                observed = machine.observed.value if valid else "degraded"
-                self.store.update_device(device_id, {"observed_state": observed})
-                await self.telemetry.connection(device_id, observed)
+                        await self.telemetry.connection(device_id, machine.observed.value)
+                        if initialised_at is not None:
+                            await self.telemetry.communication_succeeded(
+                                device_id,
+                                initialised_at,
+                                self.adapter.source,
+                                monotonic_at=monotonic(),
+                            )
+                        set_stage("initial_read")
+                        snapshot = await self.adapter.read_snapshot()
+                        if not self.adapter.is_connected:
+                            raise AdapterError("BLE connection dropped during initial snapshot")
+                    if recovering and (
+                        device_id in self._deleting or self._active_operation(device_id)
+                    ):
+                        # Mark cancellation before cleanup so an administrative waiter
+                        # does not inject another cancellation during link release.
+                        task = asyncio.current_task()
+                        assert task is not None
+                        task.cancel()
+                        await asyncio.sleep(0)
+                    set_stage("record_snapshot")
+                    valid = await self.telemetry.record(device_id, snapshot)
+                    self._connected_device = device_id
+                    self.last_error = None
+                    self.last_failure_stage = None
+                    self.last_failure_type = None
+                    self.last_failure_detail = None
+                    machine.transition(ConnectionState.POLLING)
+                    self._start_polling(device_id)
+                    observed = machine.observed.value if valid else "degraded"
+                    self.store.update_device(device_id, {"observed_state": observed})
+                    await self.telemetry.connection(device_id, observed)
         except asyncio.CancelledError:
             if connection_started:
                 await self._cleanup_connection_attempt(device_id)
@@ -646,12 +682,18 @@ class AdministrationService:
             self.last_error = "device_operation_failed"
             self.last_failure_stage = stage
             self.last_failure_type = type(exc).__name__
-            self.last_failure_detail = _safe_failure_detail(exc)
+            self.last_failure_detail = (
+                "device operation deadline exceeded"
+                if deadline.expired()
+                else _safe_failure_detail(exc)
+            )
             logging.getLogger(__name__).warning(
                 json.dumps(
                     {
                         "event": "device_operation_failed",
                         "deviceId": device_id,
+                        "operationId": operation["operation_id"],
+                        "attemptSeconds": round(monotonic() - started, 3),
                         "stage": stage,
                         "failureType": self.last_failure_type,
                         "failureDetail": self.last_failure_detail,
@@ -668,38 +710,33 @@ class AdministrationService:
             if action != "disconnect" and not recovering:
                 self._schedule_recovery(device_id)
             return
+        finally:
+            self._connection_progress.pop(operation_id, None)
         self._finish(operation)
 
     async def close(self) -> None:
         self._closing = True
+        tasks = self._tasks.union(self._recoveries.values(), self._polling_tasks.values())
         if self._discovery_task is not None:
-            self._discovery_task.cancel()
-            await asyncio.gather(self._discovery_task, return_exceptions=True)
-        operations = tuple(self._tasks)
-        for task in operations:
-            task.cancel()
-        if operations:
-            await asyncio.gather(*operations, return_exceptions=True)
-        recovery = tuple(self._recoveries.values())
+            tasks.add(self._discovery_task)
         self._recoveries.clear()
-        for task in recovery:
+        self._polling_tasks.clear()
+        for task in tasks:
             if not task.cancelling():
                 task.cancel()
-        if recovery:
-            await asyncio.gather(*recovery, return_exceptions=True)
-        polling = tuple(self._polling_tasks.values())
-        self._polling_tasks.clear()
-        for task in polling:
+        drained = not tasks or await self._drain_shutdown_tasks(tasks)
+        # Cancellation cleanup may schedule its final telemetry event after the initial snapshot.
+        events = self._tasks - tasks
+        for task in events:
             task.cancel()
-        if polling:
-            await asyncio.gather(*polling, return_exceptions=True)
-        if self._tasks:
-            for task in tuple(self._tasks):
-                task.cancel()
-            await asyncio.gather(*self._tasks, return_exceptions=True)
+        if events:
+            await self._drain_shutdown_tasks(events)
         self.store.interrupt_operations(utc_now().isoformat())
-        with contextlib.suppress(Exception):
-            await asyncio.wait_for(self.adapter.disconnect(), timeout=self.shutdown_timeout)
+        if not drained:
+            await self.telemetry.close()
+            return
+        disconnect = asyncio.create_task(self.adapter.disconnect())
+        await self._drain_shutdown_tasks({disconnect})
         device_id = self._owner or self._connected_device
         if device_id is not None:
             observed = "degraded" if self.adapter.is_connected else "disconnected"
@@ -708,6 +745,24 @@ class AdministrationService:
             if observed == "degraded":
                 await self.telemetry.mark_stale(force_device=device_id, reason="shutdown")
         await self.telemetry.close()
+
+    async def _drain_shutdown_tasks(self, tasks: set[asyncio.Task[None]]) -> bool:
+        def consume(task: asyncio.Task[None]) -> None:
+            if not task.cancelled():
+                task.exception()
+
+        done, pending = await asyncio.wait(tasks, timeout=self.shutdown_timeout)
+        for task in done:
+            consume(task)
+        if pending:
+            logging.getLogger(__name__).warning(
+                '{"event":"device_shutdown_deadline","pendingTasks":%d}', len(pending)
+            )
+            for task in pending:
+                if not task.cancelling():
+                    task.cancel()
+                task.add_done_callback(consume)
+        return not pending
 
     async def _stop_recovery(self, device_id: str) -> None:
         task = self._recoveries.get(device_id)
@@ -751,7 +806,13 @@ class AdministrationService:
         backoff = self._backoffs.setdefault(device_id, BackoffPolicy())
         while self._recovery_allowed(device_id):
             if not immediate:
-                await self._sleep(backoff.next_delay())
+                delay = backoff.next_delay()
+                logging.getLogger(__name__).info(
+                    '{"event":"device_recovery_backoff","deviceId":"%s","delaySeconds":%s}',
+                    device_id,
+                    delay,
+                )
+                await self._sleep(delay)
             if not self._recovery_allowed(device_id):
                 return
             immediate = False
@@ -829,6 +890,15 @@ class AdministrationService:
             "uptimeSeconds": max(0, self._clock() - self._started_at),
             "recoveryAttempts": self._recovery_attempt_count,
             "pollFailures": self._poll_failure_count,
+            "connectionProgress": [
+                {
+                    "operationId": operation_id,
+                    "deviceId": device_id,
+                    "stage": stage,
+                    "stageSeconds": round(monotonic() - started, 3),
+                }
+                for operation_id, (device_id, stage, started) in self._connection_progress.items()
+            ],
             "connected": self.adapter.is_connected,
             "pollingTasks": len(self._polling_tasks),
             "recoveryTasks": len(self._recoveries),

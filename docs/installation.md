@@ -1,4 +1,4 @@
-# Install pitblu-core v1.2.0 on a Raspberry Pi
+# Install pitblu-core v1.3.0 on a Raspberry Pi
 
 This guide is for Raspberry Pi OS/Debian 13 (Trixie), 64-bit ARM, with Python
 3.13, systemd and a powered Bluetooth controller. Use the Pi terminal or an
@@ -9,24 +9,24 @@ below. If a different gateway or service is installed, read
 [migration](rename-migration.md) first. Do not run two gateways against the
 same iGrill.
 
-## Get the v1.2.0 source
+## Get the v1.3.0 source
 
-Download `pitblu-core-v1.2.0-source.zip` and `SHA256SUMS` from the
-[v1.2.0 pre-release](https://github.com/pitblu-project/pitblu-core/releases/tag/v1.2.0).
+Download `pitblu-core-v1.3.0-source.zip` and `SHA256SUMS` from the
+[v1.3.0 pre-release](https://github.com/pitblu-project/pitblu-core/releases/tag/v1.3.0).
 Hardware acceptance is pending. Transfer both files to the Pi, verify the checksum,
 unpack into a new directory and run the installer from its root:
 
 ```bash
 sha256sum --check SHA256SUMS
-unzip pitblu-core-v1.2.0-source.zip
-cd pitblu-core-1.2.0
+unzip pitblu-core-v1.3.0-source.zip
+cd pitblu-core-1.3.0
 ./pitblu-core-install check
 ```
 
 An explicitly tagged Git checkout is also supported:
 
 ```bash
-git clone --branch v1.2.0 --depth 1 https://github.com/pitblu-project/pitblu-core.git
+git clone --branch v1.3.0 --depth 1 https://github.com/pitblu-project/pitblu-core.git
 cd pitblu-core
 ./pitblu-core-install check
 ```
@@ -71,7 +71,7 @@ installer does not install or configure Mosquitto.
 
 ## Upgrade an existing installation
 
-Use a fresh v1.2.0 checkout following the source steps above.
+Use a fresh v1.3.0 checkout following the source steps above.
 Check the host and keep the existing protected backup. Then run:
 
 ```bash
@@ -92,7 +92,7 @@ pitblu-core-config check
 ```
 
 Enter the administrator token at the hidden prompt. Look for version
-`1.2.0`, an active service, healthy local API, a connected/polling iGrill,
+`1.3.0`, an active service, healthy local API, a connected/polling iGrill,
 recent communication and fresh **physical** probe readings. Compare the
 temperatures with the iGrill display. A healthy API alone does not prove
 Bluetooth readings are reaching the Pi. A socket with no probe inserted
@@ -100,7 +100,7 @@ should be shown as absent, not as a live temperature.
 
 If the check reports a failure, follow [troubleshooting](troubleshooting.md).
 The [release status](release-status.md) lists physical checks that still need
-to be run on v1.2.0. Continue independent temperature
+to be run on v1.3.0. Continue independent temperature
 checks during a cook.
 
 ## What the installer changes

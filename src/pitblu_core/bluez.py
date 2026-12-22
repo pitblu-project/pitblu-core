@@ -7,6 +7,9 @@ import sys
 
 from pitblu_core.adapter_errors import AdapterError
 
+_RELEASE_CONFIRM_TIMEOUT = 3.0
+_RELEASE_CONFIRM_INTERVAL = 0.20
+
 
 class RegisteredDeviceMissing(AdapterError):
     """BlueZ has no record of this identity (not a failed link release)."""
@@ -71,7 +74,15 @@ async def release_registered_connection(
         if connected is not True:
             return confirm_disconnected and connected is False
         await _command("disconnect", identity)
-        if _reported_connected(await _command("info", identity)) is not False:
+        try:
+            async with asyncio.timeout(_RELEASE_CONFIRM_TIMEOUT):
+                connected = _reported_connected(await _command("info", identity))
+                while connected is True:
+                    await asyncio.sleep(_RELEASE_CONFIRM_INTERVAL)
+                    connected = _reported_connected(await _command("info", identity))
+        except TimeoutError as exc:
+            raise AdapterError("registered-device BlueZ connection could not be released") from exc
+        if connected is not False:
             raise AdapterError("registered-device BlueZ connection could not be released")
         return True
     except (OSError, TimeoutError) as exc:

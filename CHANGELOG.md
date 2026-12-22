@@ -3,6 +3,15 @@
 Git tags and GitHub releases identify the published versions. This file
 summarises changes that matter to users.
 
+## [1.3.0] - 2026-12-22 (pre-release)
+
+- Wait briefly for BlueZ to confirm release of the registered thermometer after disconnect.
+- Give each thermometer connection attempt an overall deadline and bound waits during shutdown.
+- Record the active recovery stage, stage duration, and retry delay in diagnostics or logs.
+- Add regressions for delayed BlueZ release, stalled connection attempts, and delayed cancellation.
+
+See [release notes](docs/v1.3.0-release-notes.md) and [release status](docs/release-status.md).
+
 ## [1.2.0] - 2026-12-15 (pre-release; hardware acceptance pending)
 
 - Resume automatic recovery when re-enabled; make connection events authoritative.
