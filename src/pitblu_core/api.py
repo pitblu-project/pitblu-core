@@ -120,11 +120,12 @@ def create_app(
     telemetry = TelemetryState(
         events,
         stale_after=config.config.polling.stale_after,
-        # Allow one polling delay and a complete battery plus four-probe read cycle.
+        # If due just after the check, finish four probes, wait for the next
+        # cycle, then read the battery and four probes before publication.
         battery_stale_after=(
             startup.polling.battery_interval
             + startup.polling.probe_interval
-            + 5 * startup.bluetooth.read_timeout
+            + 9 * startup.bluetooth.read_timeout
         ),
         heartbeat_stale_after=(config.config.polling.thermometer_heartbeat_stale_after),
     )

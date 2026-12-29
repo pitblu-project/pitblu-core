@@ -26,6 +26,7 @@ class _CurrentSnapshot:
     battery_deadline: float
     measurement: _BatteryMeasurement | None
     probe_deadlines: dict[int, float]
+    measurement_invalid: bool
     battery_stale: bool = False
     stale_probes: set[int] = field(default_factory=set)
 
@@ -65,7 +66,7 @@ class TelemetryState:
         events: EventBus,
         *,
         stale_after: float = 15,
-        battery_stale_after: float = 330,
+        battery_stale_after: float = 350,
         heartbeat_stale_after: float = 15,
         clock: Callable[[], datetime] = utc_now,
         sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
@@ -125,10 +126,10 @@ class TelemetryState:
         cycle_deadline = (
             self._observation_tick(snapshot.observed_at, snapshot.observed_monotonic) + threshold
         )
-        # Retain the last success across failures, but only a new observation
-        # can restore freshness. Anchor UTC-only adapters once per measurement.
+        # A snapshot gap only hides a valid measurement. A failed read or
+        # disconnect invalidates it until a new battery observation arrives.
         measurement = previous.measurement if previous else None
-        battery_stale = True
+        measurement_invalid = True
         battery_deadline = cycle_deadline
         if snapshot.battery_available and snapshot.battery_percent is not None:
             at = snapshot.battery_observed_at or snapshot.observed_at
@@ -140,9 +141,9 @@ class TelemetryState:
                     snapshot.battery_percent,
                     self._observation_tick(at, tick) + self.battery_stale_after.total_seconds(),
                 )
-                battery_stale = False
+                measurement_invalid = False
             elif previous is not None:
-                battery_stale = previous.battery_stale or previous.battery_deadline <= now
+                measurement_invalid = previous.measurement_invalid
             battery_deadline = min(cycle_deadline, measurement.deadline)
         probe_deadlines = {
             probe.number: self._observation_tick(probe.observed_at, probe.observed_monotonic)
@@ -154,7 +155,8 @@ class TelemetryState:
             battery_deadline,
             measurement,
             probe_deadlines,
-            battery_stale=battery_stale or battery_deadline <= now,
+            measurement_invalid=measurement_invalid,
+            battery_stale=measurement_invalid or battery_deadline <= now,
             stale_probes={
                 probe.number
                 for probe in snapshot.probes
@@ -242,11 +244,14 @@ class TelemetryState:
                     or (now is not None and probe.observed_at <= cutoff)
                 )
             ]
+            if forced or (
+                now is not None and current.battery_time <= now - self.battery_stale_after
+            ):
+                current.measurement_invalid = True
             expire_battery = not current.battery_stale and (
-                forced
+                current.measurement_invalid
                 or current.battery_deadline <= tick
                 or (now is not None and snapshot.observed_at <= cutoff)
-                or (now is not None and current.battery_time <= now - self.battery_stale_after)
             )
             if not expired and not expire_battery:
                 continue

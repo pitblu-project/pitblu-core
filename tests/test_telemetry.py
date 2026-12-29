@@ -162,12 +162,12 @@ def test_battery_deadline_uses_polling_and_read_settings() -> None:
         },
     )
     app = create_app(store=store, configuration=config)
-    assert app.state.service.telemetry.battery_stale_after == timedelta(seconds=27)
+    assert app.state.service.telemetry.battery_stale_after == timedelta(seconds=31)
     store.close()
 
 
 def test_battery_age_is_independent_of_probe_and_heartbeat_updates() -> None:
-    async def exercise(limit: int) -> None:
+    async def exercise(limit: int, *, gap: bool = False) -> None:
         tick = 0
         bus = EventBus(history_size=500)
         state = TelemetryState(
@@ -234,11 +234,17 @@ def test_battery_age_is_independent_of_probe_and_heartbeat_updates() -> None:
             assert battery and battery["percentage"] == 60 and battery["fresh"]
             assert battery["observedAt"] == (NOW + timedelta(seconds=tick)).isoformat()
         assert len([e for e in bus.recent() if e.type == EventType.BATTERY]) == 4
+        if gap:
+            tick += 15
+            await state.mark_stale()
+            hidden = state.battery("d")
+            assert hidden and not hidden["fresh"]
         await state.connection("d", "disconnected")
         tick += 1
         await record(limit + 2)
         stale = state.battery("d")
         assert stale and not stale["fresh"]
+        assert len([e for e in bus.recent() if e.type == EventType.BATTERY]) == 5
         tick += 1
         await record(tick, valid=False)
         failed = state.battery("d")
@@ -249,8 +255,9 @@ def test_battery_age_is_independent_of_probe_and_heartbeat_updates() -> None:
         assert recovered and recovered["fresh"]
         await state.close()
 
-    asyncio.run(exercise(330))
-    asyncio.run(exercise(27))
+    asyncio.run(exercise(350))
+    asyncio.run(exercise(31))
+    asyncio.run(exercise(350, gap=True))
 
 
 def test_delayed_battery_and_failed_update_cannot_refresh_cached_value() -> None:
@@ -260,7 +267,7 @@ def test_delayed_battery_and_failed_update_cannot_refresh_cached_value() -> None
         await state.record("d", missing)
         battery = state.battery("d")
         assert battery and not battery["fresh"] and battery["percentage"] is None
-        old = replace(snapshot(), sequence=8, battery_observed_at=NOW - timedelta(seconds=330))
+        old = replace(snapshot(), sequence=8, battery_observed_at=NOW - timedelta(seconds=350))
         await state.record("d", old)
         battery = state.battery("d")
         assert battery and not battery["fresh"] and battery["percentage"] is None
@@ -275,6 +282,71 @@ def test_delayed_battery_and_failed_update_cannot_refresh_cached_value() -> None
         assert failed["observedAt"] == battery["observedAt"]
         await state.record("d", replace(measured, sequence=11))
         assert state.battery("d") == failed | {"sequence": 11}
+        await state.close()
+
+    asyncio.run(exercise())
+
+
+def test_snapshot_gap_restores_only_a_still_valid_battery() -> None:
+    async def exercise() -> None:
+        tick = 0
+        bus = EventBus(history_size=100)
+        state = TelemetryState(
+            bus, clock=lambda: NOW + timedelta(seconds=tick), monotonic_clock=lambda: tick
+        )
+        sample = snapshot()
+
+        async def cached() -> None:
+            at = NOW + timedelta(seconds=tick)
+            await state.record(
+                "d",
+                replace(
+                    sample,
+                    sequence=tick + 1,
+                    observed_at=at,
+                    observed_monotonic=tick,
+                    battery_observed_at=NOW,
+                    battery_observed_monotonic=0,
+                    successful_communication_at=at,
+                    successful_communication_monotonic=tick,
+                    probes=tuple(
+                        replace(p, observed_at=at, observed_monotonic=tick) for p in sample.probes
+                    ),
+                ),
+            )
+
+        await cached()
+        tick = 15
+        await state.mark_stale()
+        stale = state.battery("d")
+        assert stale and not stale["fresh"] and stale["percentage"] is None
+        tick = 16
+        await cached()
+        restored = state.battery("d")
+        assert restored and restored["fresh"] and restored["percentage"] == 60
+        assert restored["observedAt"] == stale["observedAt"] == NOW.isoformat()
+        assert state.heartbeat("d", desired_state="connected")["fresh"]
+        assert state.probes("d")[0]["fresh"]
+        tick = 17
+        await cached()
+        events = [e for e in bus.recent() if e.type == EventType.BATTERY]
+        assert [e.sequence for e in events] == [1, 2, 17]
+        assert [e.data["available"] for e in events] == [True, False, True]
+        assert all(e.observed_at == NOW for e in events)
+        mqtt = json.loads(mqtt_payload(events[-1]))
+        sse = json.loads(events[-1].model_dump_json(by_alias=True))
+        assert mqtt["percentage"] == sse["data"]["percentage"] == restored["percentage"]
+        assert mqtt["available"] is sse["data"]["available"] is restored["available"] is True
+        assert datetime.fromisoformat(sse["observedAt"]) == NOW
+        assert mqtt["observedAt"] == restored["observedAt"]
+        tick = 349
+        await cached()
+        before = state.battery("d")
+        assert before and before["fresh"]
+        tick = 350
+        await cached()
+        expired = state.battery("d")
+        assert expired and not expired["fresh"]
         await state.close()
 
     asyncio.run(exercise())
