@@ -1,122 +1,73 @@
-# Install pitblu-core v1.3.0 on a Raspberry Pi
+# Install pitblu-core for the first time
 
-This guide is for Raspberry Pi OS/Debian 13 (Trixie), 64-bit ARM, with Python
-3.13, systemd and a powered Bluetooth controller. Use the Pi terminal or an
-interactive SSH session.
+Use this guide on a Pi running 64-bit Raspberry Pi OS (Trixie) or 64-bit
+Debian 13. Open a terminal on the Pi or connect over SSH. These steps install
+[pitblu-core v1.3.0](https://github.com/pitblu-project/pitblu-core/releases/tag/v1.3.0),
+a pre-release.
 
-If pitblu-core is **already installed**, use [Upgrade an existing installation](#upgrade-an-existing-installation)
-below. If a different gateway or service is installed, read
-[migration](rename-migration.md) first. Do not run two gateways against the
-same iGrill.
+## Upgrade an existing installation
 
-## Get the v1.3.0 source
+If pitblu-core is already installed, follow the [upgrade guide](upgrade.md).
+If your gateway runs under a different service name, see the
+[migration guide](rename-migration.md).
 
-Download `pitblu-core-v1.3.0-source.zip` and `SHA256SUMS` from the
-[v1.3.0 pre-release](https://github.com/pitblu-project/pitblu-core/releases/tag/v1.3.0).
-Hardware acceptance is pending. Transfer both files to the Pi, verify the checksum,
-unpack into a new directory and run the installer from its root:
+## 1. Download the release
+
+If `curl`, `python3` or `unzip` is missing, run `sudo apt update`, then
+`sudo apt install ca-certificates curl python3 unzip`.
 
 ```bash
+mkdir -p ~/pitblu-core-setup
+cd ~/pitblu-core-setup
+release=https://github.com/pitblu-project/pitblu-core/releases/download/v1.3.0
+curl -fLO "$release/pitblu-core-v1.3.0-source.zip"
+curl -fLO "$release/SHA256SUMS"
 sha256sum --check SHA256SUMS
+```
+
+When the checksum reports **OK**, unpack the release.
+
+```bash
 unzip pitblu-core-v1.3.0-source.zip
 cd pitblu-core-1.3.0
-./pitblu-core-install check
 ```
 
-An explicitly tagged Git checkout is also supported:
+## 2. Run the installer
+
+Run both commands from the unpacked folder as your normal user. The installer
+will ask for `sudo` when needed.
 
 ```bash
-git clone --branch v1.3.0 --depth 1 https://github.com/pitblu-project/pitblu-core.git
-cd pitblu-core
-./pitblu-core-install check
+python3 ./pitblu-core-install check
+python3 ./pitblu-core-install install
 ```
 
-The check reports hardware, Python, dependencies and Bluetooth state without
-changing the installation.
+The check reports whether the Pi and its Bluetooth adapter are ready. If the
+installer offers to add missing packages, accept and let it finish.
 
-## New installation
+The administrator token appears once. Save it in your password manager. Answer
+**Yes** when asked to enable and start pitblu-core so it runs now and after
+a reboot. The gateway uses `127.0.0.1:8080` by default.
 
-After the prerequisite check succeeds, run:
+## 3. Connect the iGrill
 
-```bash
-./pitblu-core-install install
-```
-
-Read each prompt. The installer explains any missing packages and asks before
-installing them. It then asks for `sudo` only for the system changes it needs.
-Allow it to enable and start the service if you want it to run now and after
-reboot. It checks service state, installed version, local health and Bluetooth
-when finished.
-
-The administrator token appears **once**. Save it in a password manager at
-that moment.
-
-The installer checks the effective configured API port and passes it to guided configuration.
-For later CLI calls on a custom port, pass `--port PORT` before the command.
-
-The installer may offer to open guided configuration. Choose Yes, or run this
-later:
+Turn on the iGrill near the Pi and plug in a probe. Choose **Set up iGrill** in
+the setup menu. If you skipped the menu, open the iGrill setup with this command.
 
 ```bash
 pitblu-core-config igrill
 ```
 
-Turn on the iGrill, choose it from the scan, register it and connect. The
-service does not automatically connect to a nearby, unregistered device.
-MQTT is optional and starts disabled. If you want it, first set up an
-authenticated broker, then use `pitblu-core-config mqtt`. The gateway
-installer does not install or configure Mosquitto.
-
-## Upgrade an existing installation
-
-Use a fresh v1.3.0 checkout following the source steps above.
-Check the host and keep the existing protected backup. Then run:
-
-```bash
-./pitblu-core-install upgrade
-```
-
-The upgrade makes a protected backup before switching releases. Review the
-post-install checks and use [backup and rollback](upgrade-and-rollback.md) if
-the service or physical readings do not recover. Do not discard an older
-working release or backup until the new installation is verified.
-
-## Verify readings
-
-Run the guided support check:
+Enter your administrator token at the prompt. Select the iGrill from the scan,
+register it and connect. Then check that the readings are coming through.
 
 ```bash
 pitblu-core-config check
 ```
 
-Enter the administrator token at the hidden prompt. Look for version
-`1.3.0`, an active service, healthy local API, a connected/polling iGrill,
-recent communication and fresh **physical** probe readings. Compare the
-temperatures with the iGrill display. A healthy API alone does not prove
-Bluetooth readings are reaching the Pi. A socket with no probe inserted
-should be shown as absent, not as a live temperature.
+Look for an active service, version `1.3.0`, a connected iGrill and fresh
+readings for the probes you plugged in. Compare those readings with the iGrill
+display. If a check fails, see [troubleshooting](troubleshooting.md).
 
-If the check reports a failure, follow [troubleshooting](troubleshooting.md).
-The [release status](release-status.md) lists physical checks that still need
-to be run on v1.3.0. Continue independent temperature
-checks during a cook.
-
-## What the installer changes
-
-The guided installer creates a dedicated `pitblu-core` service account,
-a versioned Python environment under `/opt/pitblu-core/releases`, a protected
-SQLite database under `/var/lib/pitblu-core`, configuration under
-`/etc/pitblu-core`, and a systemd service. It uses a deployment lock and
-retains backups in `/var/backups/pitblu-core`. Source and configuration are
-root-owned; the service runs without root privileges. Package-index access is
-required, but Docker is not.
-
-The default API listens only on `127.0.0.1:8080` with token authentication.
-Only use a network-facing bind address on a trusted LAN with appropriate
-controls. Never expose the API or an unauthenticated MQTT broker directly to
-the internet. No automatic software upgrades or firewall changes are made.
-
-For normal setup and diagnostic options, see [guided terminal tools](terminal-tools.md).
-For expert backup, rollback and uninstall operations, see
-[backup and rollback](upgrade-and-rollback.md). Existing databases are not
-imported automatically when moving from a differently named deployment.
+See the [terminal tool guide](terminal-tools.md) for other settings, including
+MQTT and using a different API port.

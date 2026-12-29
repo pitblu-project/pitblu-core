@@ -2,8 +2,8 @@
 
 ## Version and scope
 
-The guides target v1.3.0. Start with [installation](installation.md) or
-the [quick start](bbq-quick-start.md). See the [release status](release-status.md)
+The guides target v1.3.0. See [first-time installation](installation.md),
+[upgrade](upgrade.md) or the [quick start](bbq-quick-start.md). See the [release status](release-status.md)
 for automated and physical validation.
 Git tags and releases identify published versions.
 
@@ -14,7 +14,8 @@ Git tags and releases identify published versions.
 
 ## Setup and operation
 
-- [Installation](installation.md): the step-by-step path for a new Pi or upgrade
+- [First-time installation](installation.md)
+- [Upgrade an existing installation](upgrade.md)
 - [Guided terminal tools](terminal-tools.md): setup and support command reference
 - [Fresh-OS rebuild checklist](rebuild-checklist.md)
 - [Backup, upgrade, rollback and uninstall](upgrade-and-rollback.md)

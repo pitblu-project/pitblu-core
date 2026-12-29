@@ -61,5 +61,6 @@ the iGrill display comparison. Do not assert a root cause from a generic failure
 If the token is lost, arrange controlled local recovery; do not delete the database.
 If the service has reached its restart limit, diagnose and correct the cause before
 resetting it. Maintenance commands and rollback behaviour are in
-[installation](installation.md) and [upgrade/rollback](upgrade-and-rollback.md).
+[first-time installation](installation.md), [upgrade](upgrade.md) and
+[rollback](upgrade-and-rollback.md#rollback).
 Never perform disruptive recovery or upgrade during a cook without operator approval.

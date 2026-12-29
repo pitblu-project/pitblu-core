@@ -1,7 +1,6 @@
 # Backup, upgrade, rollback and uninstall
 
-For a normal v1.3.0 upgrade, follow the
-[installation guide's upgrade steps](installation.md#upgrade-an-existing-installation).
+For a normal v1.3.0 upgrade, follow the [upgrade guide](upgrade.md).
 The commands below are for backup, rollback, uninstall and expert recovery. A
 deployment with a different service identity requires
 [controlled migration](rename-migration.md) first.
@@ -27,7 +26,7 @@ The selected application release must remain present for rollback; also retain i
 ## Upgrade
 
 The guided installer is the normal upgrade path. For an expert-controlled
-upgrade, obtain the v1.3.0 source as described in the installation guide and
+upgrade, download the v1.3.0 source using the [upgrade guide](upgrade.md) and
 run this from that checkout:
 
 ```bash

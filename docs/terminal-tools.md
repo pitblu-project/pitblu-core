@@ -9,15 +9,9 @@ records validation for v1.3.0 and links to earlier physical evidence.
 
 ## Install or upgrade
 
-Follow the [installation guide](installation.md) to get the exact published
-v1.3.0 source and check prerequisites. Then start the guided installer:
-
-```bash
-./pitblu-core-install install
-```
-
-For an existing installation, run `./pitblu-core-install upgrade` from the
-same v1.3.0 checkout. The command also accepts these subcommands:
+Use the [first-time installation guide](installation.md) or the
+[upgrade guide](upgrade.md) to download v1.3.0 and run the right command.
+The launcher accepts these subcommands:
 
 ```text
 pitblu-core-install check     check host support and packages
