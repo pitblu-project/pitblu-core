@@ -8,8 +8,7 @@ a pre-release.
 ## Upgrade an existing installation
 
 If pitblu-core is already installed, follow the [upgrade guide](upgrade.md).
-If your gateway runs under a different service name, see the
-[migration guide](rename-migration.md).
+
 
 ## 1. Download the release
 
