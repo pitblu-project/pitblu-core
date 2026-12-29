@@ -2,7 +2,7 @@
 
 This guide is for Raspberry Pi OS/Debian 13 (Trixie), 64-bit ARM, with Python
 3.13, systemd and a powered Bluetooth controller. Use the Pi terminal or an
-interactive SSH session. Do not install or upgrade during a cook.
+interactive SSH session.
 
 If pitblu-core is **already installed**, use [Upgrade an existing installation](#upgrade-an-existing-installation)
 below. If a different gateway or service is installed, read
