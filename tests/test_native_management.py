@@ -1,0 +1,193 @@
+"""Run the native deployment script on Linux with isolated paths and no privileges."""
+
+import os
+import shutil
+import subprocess
+import sys
+from contextlib import closing
+from pathlib import Path
+
+import pytest
+
+from pitblu_core.auth import AdministratorTokens
+from pitblu_core.storage import AdministrativeStore
+
+pytestmark = pytest.mark.skipif(sys.platform != "linux", reason="Linux native deployment harness")
+
+# Bash functions replace account management, service activation and package installation.
+# The script still drives real pitblu-state, install, SQLite, file modes and symlink swaps.
+_STUBS = r"""
+id() {
+    if [[ $# == 1 ]]; then echo 0; else echo 1001; fi
+}
+getent() { echo "fixture:$state:/usr/sbin/nologin"; }
+useradd() { return 1; }
+usermod() { :; }
+bluetoothctl() { return 1; }
+systemctl() { echo "$*" >> "$ROOT/service-calls"; }
+runuser() { shift 3; "$@"; }
+install() {
+    local args=()
+    while (($#)); do
+        case "$1" in
+            -o|-g) shift 2 ;;
+            *) args+=("$1"); shift ;;
+        esac
+    done
+    command install "${args[@]}"
+}
+python3() {
+    [[ "$1 $2" == "-m venv" ]] || return 1
+    local bin="$3/bin"
+    mkdir -p "$bin"
+    cp "$ROOT/python" "$bin/python"
+    cp "$ROOT/state" "$bin/pitblu-state"
+    for tool in pitblu-api pitblu-core-config pitblu-core-install; do
+        cp /bin/true "$bin/$tool"
+    done
+}
+systemd-run() {
+    while [[ "$1" == --* ]]; do
+        case "$1" in
+            --setenv=*) export "${1#--setenv=}" ;;
+        esac
+        shift
+    done
+    [[ "$PITBLU_MANAGED" == true && "$PITBLU_CONFIG_FILE" == "$ROOT/etc/pitblu-core/config.yaml" ]]
+    [[ "$PITBLU_DATABASE_PATH" == "$ROOT/var/lib/pitblu-core/state.sqlite3" ]]
+    "$@"
+}
+"""
+
+
+class Native:
+    def __init__(self, root: Path) -> None:
+        self.root = root
+        source = Path(__file__).resolve().parents[1]
+        shutil.copytree(source / "deploy", root / "deploy")
+        shutil.copyfile(source / "pyproject.toml", root / "pyproject.toml")
+        for folder in ["root", "run/lock", "etc/systemd/system", "usr/local/bin"]:
+            (root / folder).mkdir(parents=True)
+        self.script = root / "deploy/manage.sh"
+        script = self.script.read_text()
+        for prefix in ["/opt/", "/etc/", "/var/", "/usr/local/", "/run/lock/", "/root/"]:
+            assert prefix in script
+            script = script.replace(prefix, str(root) + prefix)
+        self.script.write_text(script)
+        (root / "stubs").write_text(_STUBS)
+        (root / "python").write_text(
+            '#!/bin/bash\nif [[ "$1 $2" == "-m pip" ]]; then exit 0; fi\nexec "$PY" "$@"\n'
+        )
+        (root / "state").write_text(
+            '#!/bin/bash\nif [[ "$1" == provision && "$INTERRUPT" == yes ]]; then exit 73; fi\n'
+            'exec "$STATE_TOOL" "$@"\n'
+        )
+        for name in ["python", "state"]:
+            (root / name).chmod(0o755)
+        self.database = root / "var/lib/pitblu-core/state.sqlite3"
+        self.config = root / "etc/pitblu-core/config.yaml"
+        self.secret = root / "root/pitblu-core-initial-token"
+        self.current = root / "opt/pitblu-core/current"
+        self.calls = root / "service-calls"
+        self.backups = root / "var/backups/pitblu-core"
+
+    def run(self, *args: str, interrupt: bool = False, success: bool = True) -> str:
+        state_tool = shutil.which("pitblu-state")
+        assert state_tool is not None
+        result = subprocess.run(
+            ["bash", str(self.script), *args],
+            cwd=self.root,
+            env={
+                "PATH": os.environ["PATH"],
+                "ROOT": str(self.root),
+                "PY": sys.executable,
+                "BASH_ENV": str(self.root / "stubs"),
+                "STATE_TOOL": state_tool,
+                "INTERRUPT": "yes" if interrupt else "no",
+            },
+            text=True,
+            capture_output=True,
+            timeout=40,
+            check=False,
+        )
+        assert (result.returncode == 0) == success, result.stderr
+        return result.stdout + result.stderr
+
+
+@pytest.mark.parametrize("choice", [(), ("token",), ("none",)])
+def test_native_install_upgrade_restore(tmp_path: Path, choice: tuple[str, ...]) -> None:
+    native = Native(tmp_path)
+    output = native.run("install", *choice)
+    first = native.current.resolve(strict=True)
+    local = choice == ("none",)
+    original = native.config.read_text()
+    assert ("mode: none" if local else "mode: token") in original
+    assert "bind: 127.0.0.1" in original
+    assert native.config.stat().st_mode & 0o777 == 0o640
+    assert (first / "api-port").read_text().strip() == "8080"
+    assert native.secret.exists() != local
+    with closing(AdministrativeStore(native.database)) as store:
+        assert AdministratorTokens(store).status().configured != local
+        if not local:
+            assert native.secret.stat().st_mode & 0o777 == 0o600
+            credential = native.secret.read_text().strip()
+            assert credential not in output
+            assert AdministratorTokens(store).verify(credential)
+        store.put_secret("mqtt.password", "fixture", "fixture")
+        store.save_device(
+            dict(
+                device_id="fixture",
+                discovery_id="selection",
+                name="sample",
+                friendly_name=None,
+                model="igrill-v202",
+                auto_reconnect=True,
+                desired_state="connected",
+                observed_state="disconnected",
+                created_at="fixture",
+            )
+        )
+        record = store.auth_record()
+    native.run("backup")
+    (backup,) = native.backups.iterdir()
+    assert backup.stat().st_mode & 0o777 == 0o700
+    assert (backup / "state.sqlite3").stat().st_mode & 0o777 == 0o600
+    native.config.write_text("auth: {mode: none}\nserver: {bind: '::1', port: 8091}")
+    native.run("upgrade")
+    second = native.current.resolve(strict=True)
+    assert first != second
+    assert (second / "api-family").read_text().strip() == "6"
+    with closing(AdministrativeStore(native.database)) as store:
+        assert store.device("fixture") is not None and store.auth_record() == record
+        store.delete_device("fixture")
+        store.delete_secret("mqtt.password")
+    native.config.write_text("auth: {mode: token}")
+    if local:
+        previous = native.calls.read_text()
+        assert "bootstrap" in native.run("upgrade", success=False)
+        assert native.calls.read_text() == previous + "stop pitblu-core.service\n"
+        assert native.current.resolve() == second
+    else:
+        native.run("upgrade")
+        with closing(AdministrativeStore(native.database)) as store:
+            assert store.auth_record() == record
+    native.run("rollback", str(backup))
+    assert native.current.resolve() == first
+    assert native.config.read_text() == original
+    assert native.calls.read_text().endswith("daemon-reload\nstart pitblu-core.service\n")
+    with closing(AdministrativeStore(native.database)) as store:
+        assert store.device("fixture") is not None
+        assert store.get_secret("mqtt.password") == "fixture"
+        assert store.auth_record() == record
+
+
+def test_interrupted_native_provisioning(tmp_path: Path) -> None:
+    native = Native(tmp_path)
+    native.run("install", interrupt=True, success=False)
+    assert not native.current.is_symlink() and not native.calls.exists()
+    assert not native.secret.exists()
+    assert "mode: token" in native.config.read_text()
+    assert "Existing deployment" in native.run("install", "none", success=False)
+    assert "mode: token" in native.config.read_text()
+    with closing(AdministrativeStore(native.database)) as store:
+        assert store.auth_record() is None
