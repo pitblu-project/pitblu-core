@@ -1,0 +1,80 @@
+<!doctype html>
+<html lang="en-GB" data-mode="__MODE__">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PitBlu · Core</title>
+<link rel="stylesheet" href="/console.css">
+<script type="module" src="/console.js"></script>
+<header><strong>Pit<span>Blu</span></strong> Core <button hidden id="lock">Sign out</button></header>
+<main>
+<div id="login" hidden>
+<h1>Open PitBlu Core</h1>
+<p>Use your administrator token on this trusted computer. Reload to clear access.</p>
+<label>Administrator token <input type="password" id="token" autocomplete="off"></label>
+<button id="enter">Sign in</button>
+</div>
+<p id="message" role="status"></p>
+<div id="panel" hidden>
+<nav aria-label="Administration"></nav>
+<section id="overview">
+<h1>Overview</h1>
+<div class="map">
+<figure>
+<svg viewBox="0 0 140 94" aria-hidden="true">
+<path d="M26 60L18 15M114 60L122 15" stroke="#314761" stroke-width="6" stroke-linecap="round"/>
+<rect x="13" y="53" width="114" height="29" rx="9" fill="#314761"/>
+<path d="M51 29Q70 10 89 29M60 38Q70 28 80 38M28 67h6m6 0h6m6 0h6" stroke="#36bcea" stroke-width="5" fill="none"/>
+</svg><figcaption>Network</figcaption></figure>
+<b aria-hidden="true">→</b>
+<figure><svg viewBox="0 0 140 94" aria-hidden="true">
+<rect x="7" y="7" width="118" height="80" rx="8" fill="#167969"/>
+<path d="M22 17H97" stroke="#1a3043" stroke-width="11"/>
+<path d="M22 17H97" stroke="#ffd775" stroke-width="7" stroke-dasharray="2 2"/>
+<path fill="#263546" d="M40 31h32v31H40zM80 36h16v17H80z"/>
+<path fill="#b8c8d0" stroke="#667d8d" d="M103 11h30v19h-30zM103 34h30v19h-30zM100 56h33v26h-33zM21 77h14v13H21zM45 77h13v13H45zM66 77h13v13H66z"/>
+<circle cx="16" cy="16" r="4" fill="#fee394"/><circle cx="16" cy="77" r="4" fill="#fee394"/>
+</svg><figcaption>Raspberry Pi</figcaption></figure>
+<b>Bluetooth <span aria-hidden="true">→</span></b>
+<figure><svg viewBox="0 0 140 94" aria-hidden="true">
+<rect x="16" y="8" width="108" height="79" rx="26" fill="#343d47"/>
+<rect x="18" y="5" width="104" height="74" rx="24" fill="#131e29" stroke="#c3cbd3" stroke-width="4"/>
+<rect x="35" y="21" width="70" height="25" rx="7" fill="#050b14"/>
+<path d="M48 35h10m7 0h10m7 0h10" stroke="#f0806c" stroke-width="3"/>
+<circle cx="70" cy="62" r="7" stroke="#87929e" fill="none"/>
+<path d="M43 83h6m10 0h6m10 0h6m10 0h6" stroke="#111" stroke-width="5"/>
+</svg><figcaption>Weber iGrill</figcaption></figure>
+</div>
+<article id="network"></article>
+<div id="summary" class="grid"></div>
+<button id="refresh">Test connection</button> <button id="add">Add thermometer</button>
+</section>
+<section id="thermometers" hidden>
+<h1>Thermometers</h1>
+<p>Switch on your iGrill and close other Bluetooth apps. Disconnect the active thermometer before scanning or switching. Only one can be active.</p>
+<button id="scan">Scan nearby</button>
+<div id="results"></div><div id="devices"></div>
+</section>
+<section id="settings" hidden>
+<h1>Settings</h1>
+<p>Save intervals in seconds. Restart Core locally to apply changes. Manage the listening address and port with <code>pitblu-core-config api</code>.</p>
+<form id="fields"></form>
+</section>
+<section id="maintenance" hidden>
+<h1>Maintenance</h1>
+<article><h2>On the Pi</h2>
+<p>Before changing settings, make a private backup. It contains secrets.</p>
+<code>sudo bash /opt/pitblu-core/current/manage.sh backup</code>
+<p>Outside active use, run <code>pitblu-core-config restart</code> and confirm. Reload this page and check communication.</p>
+<p>For restore or credential recovery follow the User Guide for the installed version. There is no browser reset.</p></article>
+</section>
+<section id="advanced" hidden>
+<h1>Advanced</h1>
+<article><h2>Optional MQTT</h2><p id="mqtt"></p>
+<p>Use <code>pitblu-core-config mqtt</code> locally. Broker credentials and TLS are separate from Core authentication.</p></article>
+<article><h2>REST API and server-sent events</h2>
+<p>Use <code>/api/v1/status</code> for service health and <code>/api/v1/events/stream</code> for live events. See Advanced Features for authentication and reconnection.</p>
+<button id="stream">Test event stream</button></article>
+</section>
+</div>
+</main>
+</html>

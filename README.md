@@ -5,7 +5,7 @@ in the background and gives other software access to current probe readings,
 battery level and connection controls through REST, live SSE events and optional
 MQTT publishing.
 
-Use it when you need a local thermometer gateway. It has no dashboard, cooking
+Use it when you need a local thermometer gateway. It has no cooking
 workflow, alarms or temperature-history database. Those features belong in a
 separate application, such as [pitblu-app](https://github.com/pitblu-project/pitblu-app).
 Only one thermometer can be connected at a time.
@@ -14,6 +14,10 @@ Only one thermometer can be connected at a time.
 offers [local access without a token](docs/user-guide.md#administrator-access)
 on a trusted Pi.  Every local user and program then has administrator access.
 The published v1.3.0 installer still requires a token.
+
+The current source includes a [local administration console](docs/user-guide.md#local-console)
+at `http://127.0.0.1:8080/` on the Pi by default. The published v1.3.0
+archive does not include the console.
 
 ## Start here
 

@@ -18,7 +18,7 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from starlette.types import Receive, Scope, Send
 
-from pitblu_core import __version__
+from pitblu_core import __version__, console
 from pitblu_core.adapters.base import DeviceAdapter
 from pitblu_core.adapters.igrill_v202 import BleakIGrillV202Adapter
 from pitblu_core.adapters.simulated import SimulatedIGrillAdapter
@@ -242,8 +242,19 @@ def create_app(
         request.state.correlation_id = (
             supplied if re.fullmatch(r"[A-Za-z0-9._-]{1,64}", supplied) else uuid4().hex
         )
-        if startup.auth.mode == "none" and not _local_request(request):
-            response: Response = _error(request, "local_only", "local client required", 403)
+        path = request.scope["path"]
+        browser = (
+            path in console.ASSETS
+            or path.startswith("/admin/")
+            or "x-pitblu-console" in request.headers
+        )
+        response: Response
+        if browser and not console.admitted(request, startup.server.port):
+            response = _error(request, "local_only", "direct local browser required", 403)
+        elif path in console.ASSETS:
+            response = console.asset(path, startup.auth.mode)
+        elif not browser and startup.auth.mode == "none" and not _local_request(request):
+            response = _error(request, "local_only", "local client required", 403)
         else:
             response = await call_next(request)
         response.headers["x-correlation-id"] = request.state.correlation_id
@@ -572,6 +583,43 @@ def create_app(
         if startup.auth.mode != "token":
             raise StateConflictError("token rotation requires token mode")
         return {"token": tokens.rotate()}
+
+    @app.get("/admin/state", include_in_schema=False)
+    async def console_state(_auth: protected) -> dict[str, Any]:
+        return {
+            "service": await service_status(),
+            "bluetooth": await bluetooth(),
+            "server": {"bind": startup.server.bind, "port": startup.server.port},
+            "devices": [service.snapshot(str(d["deviceId"])) for d in service.devices()],
+        }
+
+    @app.get("/admin/settings", include_in_schema=False)
+    async def console_settings(_auth: protected) -> dict[str, Any]:
+        settings = config.describe()
+        settings["settings"] = {
+            key: settings["settings"][key]
+            | {"running": getattr(getattr(startup, key.split(".")[0]), key.split(".")[1])}
+            for key in (*console.EDITABLE, "server.bind", "server.port")
+        }
+        return settings | {"network": await console.network()}
+
+    @app.patch("/admin/settings", include_in_schema=False)
+    async def save_settings(
+        body: ConfigPatchRequest,
+        response: Response,
+        _auth: protected,
+        if_match: Annotated[str | None, Header(alias="If-Match")] = None,
+    ) -> dict[str, bool]:
+        fields = config.describe()["settings"]
+        if not body.values or any(
+            key not in console.EDITABLE
+            or fields[key]["source"] == "environment"
+            or type(value) not in (float, int)
+            for key, value in body.values.items()
+        ):
+            raise ConfigurationValueError("unsupported console setting")
+        await patch_config(body, response, _auth, if_match)
+        return {"saved": True}
 
     return app
 

@@ -28,6 +28,28 @@ request. A backend on another machine needs an explicitly configured trusted
 network connection and token authentication. Do not expose the gateway directly
 to the internet.
 
+## Local console transport
+
+The current source serves the sign-in shell and static assets on the numeric
+loopback address at the running port. Use a direct connection without a proxy.
+The shell contains no credentials. The page keeps a supplied bearer token in
+memory and sends it only on same-origin requests without redirects or cookies.
+Use a trusted local browser. Sign out before leaving the Pi.
+
+The console uses `GET /admin/state` for service, radio and device snapshots
+and `GET /admin/settings` for running and saved intervals, listener details
+and a best-effort IPv4 route check. The latter uses Linux iproute2, optional
+iwgetid and a single gateway ping. A missing reply means unknown.
+`PATCH /admin/settings` requires If-Match and accepts only scan duration,
+probe interval and battery interval, excluding environment overrides.
+
+These internal routes and the console's scan, registration, connection,
+operation and event requests require a loopback peer, exact numeric Host and
+port, same-origin Fetch Metadata and a custom X-PitBlu-Console header.
+Writes also require an exact Origin. The console is the narrow exception
+to the browser restrictions below. It uses the existing authentication mode
+and limits. Other applications should continue to use the public REST API.
+
 ## REST authentication and API discovery
 
 `GET /health` is always unauthenticated and returns only `{"status":"ok"}`.

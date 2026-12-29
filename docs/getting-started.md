@@ -4,7 +4,7 @@ Use this guide to install pitblu-core on a Raspberry Pi and register your Weber
 iGrill V202. If it is already installed, use the [User Guide](user-guide.md) for
 daily checks or an [upgrade](user-guide.md#upgrade).
 
-pitblu-core runs in the background. It has no web or phone dashboard. It passes
+pitblu-core runs in the background. It passes
 readings to other software; the separate
 [pitblu-app](https://github.com/pitblu-project/pitblu-app) provides the application
 interface. Developers should start with [Advanced Features](advanced-features.md).
@@ -104,7 +104,14 @@ Turn on the iGrill and insert a probe. Close the Weber phone app and any other
 software that might connect to it. Keep the Pi away from heat and weather while
 maintaining a dependable Bluetooth signal.
 
-Accept **Open guided configuration now?**, then choose **Set up iGrill**. You
+With the current source and a browser on the Pi, you can instead open
+`http://127.0.0.1:8080/` using the configured port. Enter the administrator
+token if requested. Choose **Add thermometer**, **Scan nearby**, then
+**Connect** beside your iGrill. A name is optional. Check for healthy
+communication, then check each probe. See [Local console](user-guide.md#local-console).
+This option is unavailable in the published v1.3.0 archive.
+
+For terminal setup, accept **Open guided configuration now?**, then choose **Set up iGrill**. You
 can open the same workflow later:
 
 ```bash

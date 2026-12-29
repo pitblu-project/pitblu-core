@@ -20,6 +20,12 @@ forward this listener.  Keep token mode for shared hosts and remote clients.
 Browser and Host checks are additional safeguards.  They cannot authenticate
 local software.  MQTT still needs its own broker permissions and TLS policy.
 
+The built-in console serves its static shell to direct numeric loopback
+clients. Use a trusted local browser and check the listener before signing
+in. The page holds the administrator token in memory until sign-out or
+reload. Never proxy or forward the console. In local mode a same-origin
+browser on the Pi can perform the documented console actions.
+
 ## Operating limits
 
 - The bearer-token holder is an administrator. Keep the token server-side in

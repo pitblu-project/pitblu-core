@@ -5,6 +5,31 @@ the Raspberry Pi, in a terminal or interactive SSH session. For application
 development, API access and integration settings, see
 [Advanced Features](advanced-features.md).
 
+## Local console
+
+With the current source, open `http://127.0.0.1:8080/` on the Pi in a modern
+browser. Use the configured port and, for IPv6 loopback, `[::1]`. Check the
+service is running first. Never forward this page or enter the token on a
+different computer. Sign out or reload to clear the token from the page.
+In local mode, anyone using the Pi can open the console. Installation and
+authentication recovery still require the local tools. Upgrading leaves the
+chosen mode and listener unchanged.
+
+- **Overview** shows the last check. **Test connection** refreshes Core,
+  the network and reported Bluetooth state. An unknown router response can
+  mean the router ignores ping. It does not establish an outage.
+- **Thermometers** can scan, register, connect and disconnect. Only one
+  connection is active at a time. Disconnect before adding another. Check
+  the last reply even when the Bluetooth link is up. Plug in a probe if
+  all sockets report unplugged. Rescan if a choice expires.
+- **Settings** shows running and saved values. Save only the intervals
+  you need to change, then restart locally. After a conflict reload the
+  page and check the current values before trying again.
+- **Maintenance** gives local backup and restart commands. For recovery,
+  see [Restore or rebuild](#restore-or-rebuild).
+- **Advanced** shows the optional broker state and can open and close a
+  live event stream. This checks access, not delivery of future events.
+
 ## Check everyday operation
 
 Turn on the Pi and iGrill, insert the probes you need, and close competing phone
