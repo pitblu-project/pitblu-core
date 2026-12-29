@@ -336,14 +336,28 @@ physical measurement range. Allow unknown future error codes.
 
 Battery objects contain `available`, `fresh`, nullable `percentage`, `observedAt`,
 `sequence` and `source`. An empty probe array or null battery means no snapshot
-yet. Battery acquisition follows `polling.battery_interval` after both success and
-failure; reconnect prompts a new attempt. Its observation time remains the battery
-read time. A cached success stays available while snapshots continue; a failed
-battery read or snapshot gap invalidates it. Do not expire it solely because its
-read timestamp is older than the probe stale threshold. Cached values are not
-republished as new acquisitions each cycle. Explicit disconnect invalidates current
-readings. Label any stored last-known values as historical and `source:"simulated"`
-as test data.
+yet.  Before the first successful V202 battery read, an unavailable battery
+reports the attempt time in `observedAt`.  After that, `observedAt` records the last
+successful battery read, even if the percentage stays the same on a new read.
+
+A Bluetooth connection tells you the link is up.  A healthy heartbeat tells you
+the thermometer replied recently.  Each probe has its own freshness deadline.
+Probe replies can keep the heartbeat healthy while the battery reading expires.
+
+The V202 checks the battery every 300 seconds by default.  It tries on the next
+eligible probe cycle after `polling.battery_interval`, including after a failure.
+Reconnecting prompts a new attempt.  Only a successful battery read restores
+freshness.  Reusing a cached value does not publish another measurement.
+
+The reading expires when its age reaches `polling.battery_interval` plus
+`polling.probe_interval` plus five times `bluetooth.read_timeout` (330 seconds by
+default).  This allows one polling delay and time to read the battery and four
+probes before publishing the snapshot.  A failed or invalid battery read, a
+snapshot gap of `polling.stale_after` or a disconnect invalidates it sooner.
+
+REST then returns `fresh: false`, `available: false` and `percentage: null`.
+SSE and MQTT report the same availability, percentage and observation time.
+Label stored last-known values as historical and `source:"simulated"` as test data.
 
 ## Sessions, sequences and time
 

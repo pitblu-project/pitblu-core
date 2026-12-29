@@ -109,9 +109,13 @@ state so a restart can resume eligible registrations without reporting an
 unconfirmed connection as healthy.
 
 For each `DeviceSnapshot`, timestamp individual probe reads when they finish and
-the assembled snapshot when its cycle finishes. Preserve battery acquisition
-times when reusing a cached battery value. Supply monotonic acquisition times for
-freshness deadlines and UTC times for reporting. Sequence numbers and source
+the assembled snapshot when its cycle finishes.  For a cached battery reading,
+reuse both `battery_observed_at` (UTC) and `battery_observed_monotonic` (seconds).
+Update both on each successful read, even if the percentage stays the same.
+On failure set `battery_available` to false and `battery_percent` to None.
+Telemetry keeps the last successful measurement until the device is removed
+or the service stops.  Only use the cycle time for a battery measured on every
+cycle.  Sequence numbers and source
 markers must retain the meanings in [Advanced Features](advanced-features.md).
 
 Adapters must supply explicit evidence of successful thermometer communication.

@@ -93,6 +93,7 @@ class BleakIGrillV202Adapter:
         self._battery_due = 0.0
         self._battery_percent: int | None = None
         self._battery_observed_at: datetime | None = None
+        self._battery_tick: float | None = None
 
     @property
     def source(self) -> TelemetrySource:
@@ -199,6 +200,7 @@ class BleakIGrillV202Adapter:
         self._battery_due = self._clock()
         self._battery_percent = None
         self._battery_observed_at = None
+        self._battery_tick = None
         return utc_now()
 
     async def disconnect(self) -> None:
@@ -247,10 +249,13 @@ class BleakIGrillV202Adapter:
                 self._battery_percent = decode_battery_percent(battery_payload)
             except Exception:
                 self._battery_percent = None
-            self._battery_observed_at = utc_now()
+            # Before the first success, report the attempt time for unavailable data.
+            if self._battery_percent is not None or self._battery_tick is None:
+                self._battery_observed_at = utc_now()
             if self._battery_percent is not None:
                 successful_communication_at = self._battery_observed_at
-                successful_communication_monotonic = self._clock()
+                self._battery_tick = self._clock()
+                successful_communication_monotonic = self._battery_tick
             self._battery_due = self._clock() + self._battery_interval
 
         probes: list[ProbeReading] = []
@@ -304,6 +309,7 @@ class BleakIGrillV202Adapter:
             battery_percent=self._battery_percent,
             battery_available=self._battery_percent is not None,
             battery_observed_at=self._battery_observed_at,
+            battery_observed_monotonic=self._battery_tick,
             observed_at=utc_now(),
             sequence=self._sequence,
             source=self.source,

@@ -12,13 +12,34 @@ from pitblu_core.events import EventBus, EventType, TelemetryEvent
 from pitblu_core.models import DeviceSnapshot, ProbeReading, TelemetrySource, utc_now
 
 
+@dataclass(frozen=True, slots=True)
+class _BatteryMeasurement:
+    observed_at: datetime
+    tick: float | None
+    percentage: int
+    deadline: float
+
+
 @dataclass(slots=True)
 class _CurrentSnapshot:
     snapshot: DeviceSnapshot
     battery_deadline: float
+    measurement: _BatteryMeasurement | None
     probe_deadlines: dict[int, float]
     battery_stale: bool = False
     stale_probes: set[int] = field(default_factory=set)
+
+    @property
+    def battery_time(self) -> datetime:
+        if self.measurement is not None:
+            return self.measurement.observed_at
+        return self.snapshot.battery_observed_at or self.snapshot.observed_at
+
+    @property
+    def battery_percentage(self) -> int | None:
+        return (
+            None if self.battery_stale or self.measurement is None else self.measurement.percentage
+        )
 
     def probe_available(self, probe: ProbeReading) -> bool:
         return probe.available and probe.number not in self.stale_probes
@@ -44,14 +65,16 @@ class TelemetryState:
         events: EventBus,
         *,
         stale_after: float = 15,
+        battery_stale_after: float = 330,
         heartbeat_stale_after: float = 15,
         clock: Callable[[], datetime] = utc_now,
         sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
         monotonic_clock: Callable[[], float] = monotonic,
     ) -> None:
-        if min(stale_after, heartbeat_stale_after) <= 0:
+        if min(stale_after, heartbeat_stale_after, battery_stale_after) <= 0:
             raise ValueError("stale thresholds must be positive")
         self.events = events
+        self.battery_stale_after = timedelta(seconds=battery_stale_after)
         self.stale_after = timedelta(seconds=stale_after)
         self.heartbeat_stale_after = timedelta(seconds=heartbeat_stale_after)
         self._clock = clock
@@ -99,9 +122,28 @@ class TelemetryState:
             )
         now = self._monotonic()
         threshold = self.stale_after.total_seconds()
-        battery_deadline = (
+        cycle_deadline = (
             self._observation_tick(snapshot.observed_at, snapshot.observed_monotonic) + threshold
         )
+        # Retain the last success across failures, but only a new observation
+        # can restore freshness. Anchor UTC-only adapters once per measurement.
+        measurement = previous.measurement if previous else None
+        battery_stale = True
+        battery_deadline = cycle_deadline
+        if snapshot.battery_available and snapshot.battery_percent is not None:
+            at = snapshot.battery_observed_at or snapshot.observed_at
+            tick = snapshot.battery_observed_monotonic
+            if measurement is None or (at, tick) != (measurement.observed_at, measurement.tick):
+                measurement = _BatteryMeasurement(
+                    at,
+                    tick,
+                    snapshot.battery_percent,
+                    self._observation_tick(at, tick) + self.battery_stale_after.total_seconds(),
+                )
+                battery_stale = False
+            elif previous is not None:
+                battery_stale = previous.battery_stale or previous.battery_deadline <= now
+            battery_deadline = min(cycle_deadline, measurement.deadline)
         probe_deadlines = {
             probe.number: self._observation_tick(probe.observed_at, probe.observed_monotonic)
             + threshold
@@ -110,8 +152,9 @@ class TelemetryState:
         current = _CurrentSnapshot(
             snapshot,
             battery_deadline,
+            measurement,
             probe_deadlines,
-            battery_stale=battery_deadline <= now,
+            battery_stale=battery_stale or battery_deadline <= now,
             stale_probes={
                 probe.number
                 for probe in snapshot.probes
@@ -140,16 +183,11 @@ class TelemetryState:
                 **common,
             )
         )
-        battery_time = snapshot.battery_observed_at or snapshot.observed_at
-        previous_battery_time = (
-            previous.snapshot.battery_observed_at or previous.snapshot.observed_at
-            if previous
-            else None
-        )
         if (
             previous is None
             or previous.battery_stale != current.battery_stale
-            or battery_time != previous_battery_time
+            or measurement is not previous.measurement
+            or current.battery_time != previous.battery_time
         ):
             await self.events.publish(
                 TelemetryEvent(
@@ -157,9 +195,9 @@ class TelemetryState:
                     sequence=self._sequence(device_id, EventType.BATTERY, None, snapshot.sequence),
                     data={
                         "available": snapshot.battery_available and not current.battery_stale,
-                        "percentage": None if current.battery_stale else snapshot.battery_percent,
+                        "percentage": current.battery_percentage,
                     },
-                    **(common | {"observed_at": battery_time}),
+                    **(common | {"observed_at": current.battery_time}),
                 )
             )
         for probe in snapshot.probes:
@@ -208,6 +246,7 @@ class TelemetryState:
                 forced
                 or current.battery_deadline <= tick
                 or (now is not None and snapshot.observed_at <= cutoff)
+                or (now is not None and current.battery_time <= now - self.battery_stale_after)
             )
             if not expired and not expire_battery:
                 continue
@@ -240,10 +279,7 @@ class TelemetryState:
                             device_id, EventType.BATTERY, None, snapshot.sequence
                         ),
                         data={"available": False, "percentage": None, "reason": reason},
-                        **(
-                            common
-                            | {"observed_at": snapshot.battery_observed_at or snapshot.observed_at}
-                        ),
+                        **(common | {"observed_at": current.battery_time}),
                     )
                 )
             for probe in expired:
@@ -520,8 +556,8 @@ class TelemetryState:
         return {
             "available": snapshot.battery_available and not current.battery_stale,
             "fresh": snapshot.battery_available and not current.battery_stale,
-            "percentage": None if current.battery_stale else snapshot.battery_percent,
-            "observedAt": (snapshot.battery_observed_at or snapshot.observed_at).isoformat(),
+            "percentage": current.battery_percentage,
+            "observedAt": current.battery_time.isoformat(),
             "sequence": snapshot.sequence,
             "source": snapshot.source.value,
         }
