@@ -24,9 +24,8 @@ interface. Developers should start with [Advanced Features](advanced-features.md
   thermometer can be connected to pitblu-core at a time.
 
 The installer checks required packages and offers to install missing ones. These
-include Python's virtual-environment support, BlueZ Bluetooth tools, systemd, Git
-and system administration tools. The download below also needs `curl`,
-`ca-certificates` and `unzip`.
+are `python3`, `python3-venv`, `bluez`, `systemd`, `util-linux`, `passwd`, `git`
+and `ca-certificates`. The download below also needs `curl` and `unzip`.
 
 **MQTT is optional and disabled initially.** It is a way to publish readings to
 other software through a message broker. No broker is needed for the local API
@@ -83,6 +82,12 @@ The installer asks for `sudo` when needed. It creates a dedicated service accoun
 protected configuration and state, and a versioned Python environment. It does
 not overwrite an existing installation; use **upgrade** for that.
 
+The published v1.3.0 archive always uses a token. When installing from
+the newer source, press **Enter** to accept the recommended token. Choose
+**No** only on a trusted, single-user Pi. This gives every local program full
+control, keeps the API on loopback and skips token generation and prompts.
+Check the mode with `pitblu-core-config check` after starting the service.
+
 **Save the administrator token in a password manager when it appears.** It is
 shown once and cannot be displayed again. Keep it private, like a password.
 Do not redirect the installation output into a log.
@@ -106,7 +111,7 @@ can open the same workflow later:
 pitblu-core-config igrill
 ```
 
-Enter the administrator token at the hidden prompt. Choose **Scan for and
+Enter the administrator token if prompted. Choose **Scan for and
 register an iGrill**, select the matching name/model, and give it a friendly name
 if wanted. Accept **Reconnect automatically?** and **Connect now?** for normal
 operation. If a scan result expires, rescan and select it again.

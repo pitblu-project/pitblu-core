@@ -11,6 +11,15 @@ The administrator token grants full control. Keep it in a password manager or
 trusted backend. The database and backups contain protected device identity and
 may contain MQTT credentials; handle them as secrets.
 
+## Local access without a token
+
+Use `auth.mode: none` only on a dedicated, trusted Pi. Every process with
+loopback access can control devices, change settings and replace integration
+secrets. A local proxy or tunnel could extend that access to others. Never
+forward this listener. Keep token mode for shared hosts and remote clients.
+Browser and Host checks are additional safeguards. They cannot authenticate
+local software. MQTT still needs its own broker permissions and TLS policy.
+
 ## Operating limits
 
 - The bearer-token holder is an administrator. Keep the token server-side in
@@ -18,7 +27,7 @@ may contain MQTT credentials; handle them as secrets.
   not close an already-admitted [SSE stream](docs/advanced-features.md#sse-subscription-and-recovery); close existing
   streams when rotating it. Only `/health` is unconditionally public when
   authentication is enabled.
-- The guided configuration client connects directly to IPv4 loopback with
+- The guided configuration client connects directly to IPv4 or IPv6 loopback with
   environment proxies disabled. It rejects redirects before forwarding any request.
 - Treat Bluetooth advertisements and client input as untrusted. A powered
   controller, healthy process or successful readiness check does not prove

@@ -33,8 +33,14 @@ to the internet.
 `GET /health` is always unauthenticated and returns only `{"status":"ok"}`.
 With `auth.mode=token`, `/ready`, every `/api/v1/*` route and the generated
 documentation require `Authorization: Bearer <administrator-token>`.
-Managed native installations require token mode even on loopback. An unmanaged
-development instance may disable authentication only on loopback.
+The optional `X-PitBlu-Auth-Mode` response header on `/health` reports
+`token` or `none`. Older services without it require a token in the CLI.
+Status and diagnostics report `authMode`. In explicit `none` mode omit
+Authorization for all local REST and SSE calls. Token rotation returns 409.
+Use a direct loopback client with Host `localhost`, `127.0.0.1` or `[::1]`
+and optional port. Non-local peers, other hosts and requests with Origin,
+Referer or Sec-Fetch-Site receive 403 even if CORS is configured.
+Use token mode for browser integrations and remote services.
 
 There is one administrator credential. There are no user accounts, roles,
 read-only API tokens or OAuth. The initial installation token is shown once;
@@ -379,7 +385,7 @@ copies. The gateway does not backfill missed telemetry.
 
 ## SSE subscription and recovery
 
-Open `GET /api/v1/events/stream` with the bearer header. It returns
+Open `GET /api/v1/events/stream` with the bearer header in token mode or without it in local no-token mode. It returns
 `text/event-stream` with buffering disabled and no-store caching. Native browser
 `EventSource` cannot attach an arbitrary bearer header; use a protected backend
 relay or fetch-based stream parser. Never put the token in a URL.
@@ -524,8 +530,10 @@ values use safe YAML parsing. Unknown settings or invalid combinations stop load
 
 `PITBLU_CONFIG_FILE` must name an existing startup YAML file.
 `PITBLU_DATABASE_PATH` selects the administrative database (development default:
-`pitblu-core.sqlite3` in the working directory). `PITBLU_MANAGED=true` enables
-managed requirements, including a previously bootstrapped administrator token.
+`pitblu-core.sqlite3` in the working directory). `PITBLU_MANAGED=true` identifies the native service.
+Every startup in token mode requires a valid credential record. Only YAML
+can select `none`. The environment may force `token`. Legacy saved token
+settings are ignored and other saved modes stop startup.
 These deployment controls are excluded from ordinary setting parsing. Native
 installation sets the protected [managed paths](user-guide.md#managed-files).
 
@@ -536,10 +544,10 @@ most N. Integer ranges include both endpoints.
 
 | Setting | Package default | Constraint and purpose |
 | --- | --- | --- |
-| `server.bind` | `127.0.0.1` | `127.0.0.1` or `0.0.0.0`; non-loopback requires token mode. |
+| `server.bind` | `127.0.0.1` | `127.0.0.1`, `::1` or `0.0.0.0`; non-loopback requires token mode. |
 | `server.port` | 8080 | Integer 1–65535. |
 | `server.cors_origins` | `[]` | Explicit browser-origin array; empty disables CORS. |
-| `auth.mode` | `disabled` | Unmanaged loopback: `disabled` or `token`. Managed: only `token`, not editable. |
+| `auth.mode` | `token` | `token` or local-only `none`. Read-only via REST. |
 | `security.auth_requests_per_minute` | 300 | Integer 10–3600; process-wide authentication admission. |
 | `security.mutations_per_minute` | 30 | Integer 1–300; process-wide mutation admission. |
 | `security.maximum_body_bytes` | 16384 | Integer 8192–65536; mutation request-body limit. |
@@ -615,10 +623,9 @@ startup settings. Present changes as saved and pending restart. There is no
 active-versus-pending diff or restart API. Coordinate maintenance with an operator;
 bind, port or authentication changes can affect access.
 
-Managed validation and PATCH reject disabling authentication with 422, preserving
-the ETag and overrides. In unmanaged loopback mode, rotate/bootstrap a token before
-enabling token authentication. Managed startup never generates an initial token in
-service logs.
+Validation and PATCH reject `auth.mode` with 422, preserving the ETag and
+overrides. Use [local administration](user-guide.md#administrator-access)
+to change mode or recover a credential. Startup never generates a token.
 
 `mqtt.password` is the only supported secret name. PUT accepts a non-empty string
 of at most 4096 characters. Secret status exposes only configured state and change
