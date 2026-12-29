@@ -1,4 +1,4 @@
-"""Keep the frontend handoff's inventories aligned with the public surface."""
+"""Keep Advanced Features aligned with the implemented public surface."""
 
 import re
 from pathlib import Path
@@ -11,8 +11,8 @@ from pitblu_core.events import EventType
 from pitblu_core.storage import AdministrativeStore
 
 
-def test_frontend_guide_covers_routes_settings_and_events() -> None:
-    guide = (Path(__file__).parents[1] / "docs" / "frontend-integration.md").read_text(
+def test_advanced_features_covers_routes_settings_and_events() -> None:
+    guide = (Path(__file__).parents[1] / "docs" / "advanced-features.md").read_text(
         encoding="utf-8"
     )
     normalised = re.sub(r"\{[^{}\n]+\}", "{parameter}", guide)
@@ -44,9 +44,3 @@ def test_frontend_guide_covers_routes_settings_and_events() -> None:
         assert "| `B/v1/devices/{deviceId}/heartbeat` | Yes |" in guide
     finally:
         store.close()
-
-
-def test_sse_guide_lists_every_live_event_type() -> None:
-    guide = (Path(__file__).parents[1] / "docs" / "sse.md").read_text(encoding="utf-8")
-    for event_type in EventType:
-        assert f"| `{event_type.value}` |" in guide

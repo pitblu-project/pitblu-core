@@ -2,7 +2,7 @@
 
 ## Supported deployment
 
-pitblu-core v1.1.0 is intended for loopback or an explicitly trusted
+pitblu-core is intended for loopback or an explicitly trusted
 LAN. Do not expose HTTP or the MQTT broker directly to the internet. There is
 no built-in HTTPS, end-user account system or safety alarm. Use host and network
 controls; API rate and body limits do not cover every resource or failure mode.
@@ -15,7 +15,7 @@ may contain MQTT credentials; handle them as secrets.
 
 - The bearer-token holder is an administrator. Keep the token server-side in
   browser integrations. Token rotation invalidates future requests but does
-  not close an already-admitted [SSE stream](docs/sse.md); close existing
+  not close an already-admitted [SSE stream](docs/advanced-features.md#sse-subscription-and-recovery); close existing
   streams when rotating it. Only `/health` is unconditionally public when
   authentication is enabled.
 - The guided configuration client connects directly to IPv4 loopback with
@@ -24,8 +24,8 @@ may contain MQTT credentials; handle them as secrets.
   controller, healthy process or successful readiness check does not prove
   fresh physical readings. Check device heartbeat, freshness and probe source
   before relying on telemetry. The gateway is not a safety alarm.
-- Retained [MQTT](docs/mqtt.md) values can outlive a device registration, and
-  [SSE](docs/sse.md) has no replay. Reconcile with authenticated REST after a
+- Retained [MQTT](docs/advanced-features.md#mqtt-setup-and-subscriber-contract) values can outlive a device registration, and
+  SSE has no replay. Reconcile with authenticated REST after a
   gap; check timestamps, availability and session identity when consuming
   telemetry. Last Will timestamps reflect when the message was prepared.
 - Configuration changes require a service restart. Avoid restarts and upgrades
@@ -44,5 +44,9 @@ an existing private project channel. Provide the affected version, a sanitised
 reproduction and expected versus actual behaviour. Do not post credentials,
 private addresses or database backups in public issues.
 
-Review the dated [dependency audit](docs/dependency-audit.md) alongside current
-CI results; its old resolved-version table is not a current security scan.
+Review the current [CI dependency audits](https://github.com/pitblu-project/pitblu-core/actions/workflows/ci.yml)
+and [dependency declarations](pyproject.toml) when assessing an installation.
+The [development guide](docs/development.md#dependency-and-distribution-checks)
+explains their scope. Software checks do not establish complete physical
+acceptance; [outstanding checks](docs/development.md#physical-validation-still-required)
+remain unverified.
