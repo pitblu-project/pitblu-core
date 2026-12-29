@@ -18,6 +18,10 @@ class ConfigurationValueError(ValueError):
     pass
 
 
+class ModeError(ConfigurationValueError):
+    pass
+
+
 class _Section(BaseModel):
     model_config = ConfigDict(extra="forbid", validate_default=True)
 
@@ -215,12 +219,12 @@ class ConfigurationManager:
             and key not in {"PITBLU_DATABASE_PATH", "PITBLU_CONFIG_FILE", "PITBLU_MANAGED"}
         }
         if "auth.mode" in env_values and env_values["auth.mode"] != "token":
-            raise ConfigurationValueError("environment requires token mode")
+            raise ModeError("environment requires token mode")
         self._apply_layer(env_values, "environment")
         self._version, persisted = store.config_state()
         # Older configuration clients persisted token even for an unrelated port edit.
         if json.loads(persisted.pop("auth.mode", '"token"')) != "token":
-            raise ConfigurationValueError("invalid legacy authentication override")
+            raise ModeError("invalid legacy authentication override")
         self._apply_layer(
             {key: json.loads(value) for key, value in persisted.items()}, "persisted_override"
         )

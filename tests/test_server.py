@@ -62,7 +62,7 @@ def test_server_entry_point_rejects_invalid_managed_configuration(
         pytest.fail("The server must not start with disabled managed authentication")
 
     monkeypatch.setattr(GracefulServer, "run", unexpected_serve)
-    with pytest.raises(SystemExit, match="inspect safe configuration and diagnostics"):
+    with pytest.raises(SystemExit, match="Invalid authentication mode"):
         run()
 
     assert capsys.readouterr().out == ""

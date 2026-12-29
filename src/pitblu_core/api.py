@@ -14,6 +14,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.openapi.docs import get_redoc_html, get_swagger_ui_html
 from fastapi.responses import HTMLResponse, JSONResponse, StreamingResponse
+from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from starlette.types import Receive, Scope, Send
 
@@ -280,14 +281,26 @@ def create_app(
     async def authentication_error(request: Request, _exc: AuthenticationError) -> JSONResponse:
         return _error(request, "authentication_required", "valid bearer token required", 401)
 
-    async def authenticate(request: Request) -> None:
+    async def local_credentials() -> None:
+        # Admission was already checked by the local-only middleware.
+        return None
+
+    credentials = (
+        HTTPBearer(scheme_name="AdministratorBearer", auto_error=False)
+        if startup.auth.mode == "token"
+        else local_credentials
+    )
+
+    async def authenticate(
+        request: Request,
+        authorization: Annotated[HTTPAuthorizationCredentials | None, Depends(credentials)],
+    ) -> None:
         if startup.auth.mode == "token":
             if retry := authentication_limit.retry_after():
                 raise ThrottledError(retry)
-            authorization = request.headers.get("authorization", "")
-            scheme, _, token = authorization.partition(" ")
-            if scheme.lower() != "bearer":
+            if authorization is None:
                 raise AuthenticationError
+            token = authorization.credentials
             if len(authentication_jobs) >= 2:
                 raise ThrottledError(1)
             job = asyncio.create_task(asyncio.to_thread(tokens.verify, token))
@@ -545,7 +558,16 @@ def create_app(
         database.delete_secret(secret_name)
         return {"name": secret_name, "configured": False, "changedAt": None}
 
-    @app.post("/api/v1/auth/token/rotate")
+    @app.post(
+        "/api/v1/auth/token/rotate",
+        status_code=200 if startup.auth.mode == "token" else 409,
+        response_model=None if startup.auth.mode == "none" else dict[str, str],
+        response_description=(
+            "Replacement administrator token"
+            if startup.auth.mode == "token"
+            else "Rotation unavailable in local no-token mode"
+        ),
+    )
     async def rotate_token(_auth: protected) -> dict[str, str]:
         if startup.auth.mode != "token":
             raise StateConflictError("token rotation requires token mode")
@@ -558,12 +580,13 @@ def run() -> None:
     """Run the native development server using the effective startup configuration."""
     import uvicorn
 
-    from pitblu_core.deployment import startup_configuration
+    from pitblu_core.deployment import startup_configuration, startup_message
     from pitblu_core.server import GracefulServer
 
     database_path = Path(os.environ.get("PITBLU_DATABASE_PATH", "pitblu-core.sqlite3"))
-    store = AdministrativeStore(database_path)
+    store = None
     try:
+        store = AdministrativeStore(database_path)
         configuration = startup_configuration(store, os.environ)
         application = create_app(store=store, configuration=configuration)
         config: ConfigurationManager = application.state.configuration
@@ -576,12 +599,11 @@ def run() -> None:
             timeout_graceful_shutdown=15,
         )
         GracefulServer(server_config, application.state.events).run()
-    except Exception:
-        raise SystemExit(
-            "Service startup/runtime failed; inspect safe configuration and diagnostics."
-        ) from None
+    except Exception as exc:
+        raise SystemExit(startup_message(exc)) from None
     finally:
-        store.close()
+        if store is not None:
+            store.close()
 
 
 class AuthenticationError(Exception):

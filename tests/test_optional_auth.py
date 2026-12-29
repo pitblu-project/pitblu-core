@@ -302,3 +302,95 @@ def test_recorder_preserves_broker_prompts(monkeypatch: pytest.MonkeyPatch, mode
         asyncio.run(physical_soak.main())
     assert prompts[-2:] == ["MQTT subscriber username: ", "MQTT subscriber password: "]
     assert ("Administrator token: " in prompts) == (mode == "token")
+
+
+@pytest.mark.parametrize("mode", ["token", "none"])
+def test_openapi_matches_route_security(tmp_path: Path, mode: str) -> None:
+    config = tmp_path / "config.yaml"
+    config.write_text(f"auth: {{mode: {mode}}}\nsimulation: {{enabled: true}}")
+    with closing(AdministrativeStore()) as store:
+        headers = {}
+        if mode == "token":
+            headers["Authorization"] = "Bearer " + AdministratorTokens(store).bootstrap()
+        app = create_app(
+            store=store,
+            configuration=startup_configuration(store, {"PITBLU_CONFIG_FILE": str(config)}),
+        )
+        with TestClient(app, base_url="http://localhost", client=("127.0.0.1", 1234)) as api:
+            assert api.get("/health").status_code == 200
+            for path in ["/ready", "/openapi.json", "/docs", "/redoc"]:
+                assert api.get(path).status_code == (401 if mode == "token" else 200)
+            schema = api.get("/openapi.json", headers=headers).json()
+            schemes = schema["components"].get("securitySchemes", {})
+            assert schemes == (
+                {"AdministratorBearer": {"type": "http", "scheme": "bearer"}}
+                if mode == "token"
+                else {}
+            )
+            for path, methods in schema["paths"].items():
+                for operation in methods.values():
+                    assert operation.get("security", []) == (
+                        [{"AdministratorBearer": []}]
+                        if path != "/health" and mode == "token"
+                        else []
+                    )
+            rotation = "/api/v1/auth/token/rotate"
+            expected = 200 if mode == "token" else 409
+            responses = schema["paths"][rotation]["post"]["responses"]
+            assert str(expected) in responses
+            assert api.post(rotation, headers=headers).status_code == expected
+            if mode == "none":
+                assert "200" not in responses
+                for path in ["/docs", "/redoc"]:
+                    assert api.get(path, headers={"Sec-Fetch-Site": "none"}).status_code == 403
+
+
+@pytest.mark.parametrize(
+    ("document", "message"),
+    [
+        (None, "Startup file missing"),
+        ("auth: [hidden-marker", "Invalid YAML"),
+        ("auth: {mode: hidden-marker}", "Invalid authentication mode"),
+        ("auth: {mode: null}", "Invalid authentication mode"),
+        ("auth: {mode: none}\nserver: {bind: '0.0.0.0'}", "Use loopback"),
+        ("auth: {mode: none}\nserver: {bind: '192.0.2.25'}", "Use loopback"),
+        ("server: {port: 8091}", "credential missing"),
+        ("auth: {mode: token}", "credential missing"),
+    ],
+)
+def test_safe_startup_boundaries(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, document: str | None, message: str
+) -> None:
+    from pitblu_core.api import run
+
+    path = tmp_path / "hidden-marker.yaml"
+    db = tmp_path / "state.sqlite3"
+    with closing(AdministrativeStore(db)) as store:
+        if document == "auth: {mode: token}":
+            store.set_auth_record(b"bad", b"hidden-marker", "fixture")
+    if document is not None:
+        path.write_text(document)
+    monkeypatch.setenv("PITBLU_CONFIG_FILE", str(path))
+    monkeypatch.setenv("PITBLU_DATABASE_PATH", str(db))
+    monkeypatch.setenv("PITBLU_MANAGED", "true")
+    monkeypatch.setattr(sys, "argv", ["pitblu-state", "runtime-endpoint", str(db)])
+    monkeypatch.setattr(GracefulServer, "run", lambda self: pytest.fail("unexpected startup"))
+    for command in (run, main):
+        with pytest.raises(SystemExit, match=message) as result:
+            command()
+        for private in ["hidden-marker", "192.0.2.25", "0.0.0.0", str(db)]:
+            assert private not in str(result.value)
+
+
+def test_legacy_yaml_requires_explicit_migration(tmp_path: Path) -> None:
+    path = tmp_path / "config.yaml"
+    env = {"PITBLU_CONFIG_FILE": str(path), "PITBLU_AUTH__MODE": "token"}
+    with closing(AdministrativeStore()) as store:
+        token = AdministratorTokens(store).bootstrap()
+        store.replace_config({"auth.mode": '"token"'}, 1)
+        path.write_text("auth: {mode: disabled}")
+        with pytest.raises(ValueError):
+            startup_configuration(store, env)
+        path.write_text("auth: {mode: token}")
+        assert startup_configuration(store, env).config.auth.mode == "token"
+        assert AdministratorTokens(store).verify(token)
