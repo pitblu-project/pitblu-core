@@ -34,11 +34,11 @@ to the internet.
 With `auth.mode=token`, `/ready`, every `/api/v1/*` route and the generated
 documentation require `Authorization: Bearer <administrator-token>`.
 The optional `X-PitBlu-Auth-Mode` response header on `/health` reports
-`token` or `none`. Older services without it require a token in the CLI.
-Status and diagnostics report `authMode`. In explicit `none` mode omit
-Authorization for all local REST and SSE calls. Token rotation returns 409.
+`token` or `none`.  Older services without it require a token in the CLI.
+Status and diagnostics report `authMode`.  In explicit `none` mode omit
+Authorization for all local REST and SSE calls.  Token rotation returns 409.
 Use a direct loopback client with Host `localhost`, `127.0.0.1` or `[::1]`
-and optional port. Non-local peers, other hosts and requests with Origin,
+and optional port.  Non-local peers, other hosts and requests with Origin,
 Referer or Sec-Fetch-Site receive 403 even if CORS is configured.
 Use token mode for browser integrations and remote services.
 
@@ -51,6 +51,12 @@ Generated documentation is available from the running gateway:
 - `/openapi.json`: OpenAPI schema, including request models.
 - `/docs`: Swagger UI.
 - `/redoc`: ReDoc.
+
+In `none` mode the gateway deliberately blocks direct browser access to
+Swagger UI and ReDoc.  Use `pitblu-core-config` or fetch `/openapi.json` with a direct local
+command-line client.  The local schema has no bearer requirement and reports
+409 for rotation.  In token mode the schema marks every operation except health
+with the `AdministratorBearer` requirement.
 
 These routes also need the bearer header in token mode. A trusted backend relay
 must supply it for both the HTML and schema requests. Many response schemas are
@@ -385,7 +391,8 @@ copies. The gateway does not backfill missed telemetry.
 
 ## SSE subscription and recovery
 
-Open `GET /api/v1/events/stream` with the bearer header in token mode or without it in local no-token mode. It returns
+Open `GET /api/v1/events/stream`.  Include the bearer header in `token` mode.
+Omit it in `none` mode.  The response uses
 `text/event-stream` with buffering disabled and no-store caching. Native browser
 `EventSource` cannot attach an arbitrary bearer header; use a protected backend
 relay or fetch-based stream parser. Never put the token in a URL.
@@ -530,9 +537,9 @@ values use safe YAML parsing. Unknown settings or invalid combinations stop load
 
 `PITBLU_CONFIG_FILE` must name an existing startup YAML file.
 `PITBLU_DATABASE_PATH` selects the administrative database (development default:
-`pitblu-core.sqlite3` in the working directory). `PITBLU_MANAGED=true` identifies the native service.
-Every startup in token mode requires a valid credential record. Only YAML
-can select `none`. The environment may force `token`. Legacy saved token
+`pitblu-core.sqlite3` in the working directory).  `PITBLU_MANAGED=true` identifies the native service.
+Every startup in token mode requires a valid credential record.  Only YAML
+can select `none`.  The environment may force `token`.  Legacy saved token
 settings are ignored and other saved modes stop startup.
 These deployment controls are excluded from ordinary setting parsing. Native
 installation sets the protected [managed paths](user-guide.md#managed-files).
@@ -544,10 +551,10 @@ most N. Integer ranges include both endpoints.
 
 | Setting | Package default | Constraint and purpose |
 | --- | --- | --- |
-| `server.bind` | `127.0.0.1` | `127.0.0.1`, `::1` or `0.0.0.0`; non-loopback requires token mode. |
+| `server.bind` | `127.0.0.1` | `127.0.0.1`, `::1` or `0.0.0.0`; non-loopback requires token mode.  |
 | `server.port` | 8080 | Integer 1–65535. |
 | `server.cors_origins` | `[]` | Explicit browser-origin array; empty disables CORS. |
-| `auth.mode` | `token` | `token` or local-only `none`. Read-only via REST. |
+| `auth.mode` | `token` | `token` or local-only `none`.  Read-only via REST.  |
 | `security.auth_requests_per_minute` | 300 | Integer 10–3600; process-wide authentication admission. |
 | `security.mutations_per_minute` | 30 | Integer 1–300; process-wide mutation admission. |
 | `security.maximum_body_bytes` | 16384 | Integer 8192–65536; mutation request-body limit. |
@@ -624,8 +631,8 @@ active-versus-pending diff or restart API. Coordinate maintenance with an operat
 bind, port or authentication changes can affect access.
 
 Validation and PATCH reject `auth.mode` with 422, preserving the ETag and
-overrides. Use [local administration](user-guide.md#administrator-access)
-to change mode or recover a credential. Startup never generates a token.
+overrides.  Use [local administration](user-guide.md#administrator-access)
+to change mode or recover a credential.  Startup never generates a token.
 
 `mqtt.password` is the only supported secret name. PUT accepts a non-empty string
 of at most 4096 characters. Secret status exposes only configured state and change

@@ -44,7 +44,7 @@ PITBLU_DATABASE_PATH=.venv/simulator.sqlite3 \
 .venv/bin/pitblu-api
 ```
 
-Save the initial administrator token shown by bootstrap. Keep the terminal
+Save the initial administrator token shown by bootstrap.  Keep the terminal
 private and do not redirect its output. The token remains valid for this database
 until rotated. In another interactive terminal, run:
 
@@ -85,7 +85,7 @@ Live readings and thermometer heartbeat state are held in memory and start again
 after a process restart. They are not a durable telemetry log.
 
 Keep configuration precedence as defaults, YAML, environment, then persisted
-overrides. Only local YAML may opt into token-free access. Validate the complete candidate model before saving one transaction.
+overrides.  Only local YAML may opt into token-free access.  Validate the complete candidate model before saving one transaction.
 ETags prevent silent concurrent overwrites. Keep bearer authentication mandatory
 outside loopback. Administrator tokens are stored as salted scrypt hashes;
 integration secrets use separate write-only resources. See the
@@ -178,7 +178,7 @@ deployment in the foreground without capturing its output so the one-time token
 stays on the operator's terminal.
 
 `pitblu-core-config` uses the loopback HTTP API, not database or configuration-file
-writes. Its transport connects directly to `127.0.0.1` or `::1`, disables environment
+writes.  Its transport connects directly to `127.0.0.1` or `::1`, disables environment
 proxies and rejects redirects. Read the ETag before configuration mutations;
 use whole-model validation and the write-only endpoint for secrets. Only a
 confirmed service restart crosses the privilege boundary. Never add a token or

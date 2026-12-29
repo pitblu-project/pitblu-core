@@ -13,12 +13,12 @@ may contain MQTT credentials; handle them as secrets.
 
 ## Local access without a token
 
-Use `auth.mode: none` only on a dedicated, trusted Pi. Every process with
+Set `auth.mode` to `none` only on a dedicated, trusted Pi.  Every process with
 loopback access can control devices, change settings and replace integration
-secrets. A local proxy or tunnel could extend that access to others. Never
-forward this listener. Keep token mode for shared hosts and remote clients.
-Browser and Host checks are additional safeguards. They cannot authenticate
-local software. MQTT still needs its own broker permissions and TLS policy.
+secrets.  A local proxy or tunnel could extend that access to others.  Never
+forward this listener.  Keep token mode for shared hosts and remote clients.
+Browser and Host checks are additional safeguards.  They cannot authenticate
+local software.  MQTT still needs its own broker permissions and TLS policy.
 
 ## Operating limits
 
