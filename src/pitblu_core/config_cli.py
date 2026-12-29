@@ -8,7 +8,7 @@ from datetime import UTC, datetime
 from functools import partial
 from typing import Any
 
-from pitblu_core.api_client import ApiClient, ApiError, ApiResponse
+from pitblu_core.api_client import ApiClient, ApiError, ApiResponse, administrator_mode
 from pitblu_core.system_checks import CommandRunner, platform_checks, service_checks
 from pitblu_core.terminal import CheckResult, ResultLevel, Terminal, safe_text
 
@@ -322,11 +322,7 @@ class ConfigApplication:
         try:
             if health is None:
                 health = client.get("/health", authenticated=False)
-            if not isinstance(health.data, dict) or health.data.get("status") != "ok":
-                raise ApiError("Invalid service health response")
-            mode = health.auth_mode
-            if mode not in ("token", "none"):
-                raise ApiError("Invalid administrator authentication mode")
+            mode = administrator_mode(health)
         except ApiError as exc:
             self.terminal.result(CheckResult(ResultLevel.FAIL, "Local API", str(exc)))
             return None

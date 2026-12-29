@@ -32,6 +32,19 @@ class ApiError(RuntimeError):
         self.code = code
 
 
+def administrator_mode(health: ApiResponse) -> str:
+    """Only explicit, successful local discovery can suppress a credential prompt."""
+    if (
+        health.status != 200
+        or not isinstance(health.data, dict)
+        or health.data.get("status") != "ok"
+    ):
+        raise ApiError("Invalid service health response")
+    if health.auth_mode not in ("token", "none"):
+        raise ApiError("Invalid administrator authentication mode")
+    return health.auth_mode
+
+
 class _RejectRedirects(HTTPRedirectHandler):
     def redirect_request(
         self, req: Request, fp: Any, code: int, msg: str, headers: Message, newurl: str

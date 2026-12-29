@@ -17,7 +17,7 @@ from typing import Any
 
 import aiomqtt
 
-from pitblu_core.api_client import ApiClient
+from pitblu_core.api_client import ApiClient, administrator_mode
 
 DURATION_SECONDS = 12 * 60 * 60
 POLL_SECONDS = 5
@@ -210,10 +210,12 @@ async def monitor_mqtt(
 
 
 async def main() -> None:
-    token = getpass("Administrator token: ")
+    client = ApiClient()
+    health = await asyncio.to_thread(client.get, "/health", authenticated=False)
+    if administrator_mode(health) == "token":
+        client = ApiClient(token=getpass("Administrator token: "))
     username = getpass("MQTT subscriber username: ")
     password = getpass("MQTT subscriber password: ")
-    client = ApiClient(token=token)
     devices = await asyncio.to_thread(lambda: client.get("/api/v1/devices").data)
     if len(devices) != 1:
         raise SystemExit("Expected exactly one registered thermometer; soak not started")

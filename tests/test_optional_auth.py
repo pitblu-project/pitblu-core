@@ -11,7 +11,7 @@ import yaml
 from fastapi.testclient import TestClient
 
 from pitblu_core.api import create_app
-from pitblu_core.api_client import ApiClient
+from pitblu_core.api_client import ApiClient, ApiError, ApiResponse, administrator_mode
 from pitblu_core.auth import AdministratorTokens
 from pitblu_core.config_cli import main as configure
 from pitblu_core.configuration import ConfigurationManager
@@ -260,3 +260,45 @@ def test_offline_recovery(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> No
         assert AdministratorTokens(store).verify(new)
         assert not AdministratorTokens(store).verify(old)
         assert store.get_secret("mqtt.password") == "fixture"
+
+
+@pytest.mark.parametrize(
+    "health",
+    [
+        ApiResponse(401, {"status": "ok"}, auth_mode="none"),
+        ApiResponse(200, {}, auth_mode="none"),
+        ApiResponse(200, {"status": "ok"}, auth_mode="invalid"),
+    ],
+)
+def test_discovery_fails_closed(health: ApiResponse) -> None:
+    with pytest.raises(ApiError):
+        administrator_mode(health)
+
+
+@pytest.mark.parametrize("mode", ["token", "none"])
+def test_recorder_preserves_broker_prompts(monkeypatch: pytest.MonkeyPatch, mode: str) -> None:
+    from scripts import physical_soak
+
+    prompts: list[str] = []
+
+    class FakeClient:
+        def __init__(self, *, token: str | None = None) -> None:
+            self.has_token = bool(token)
+
+        def get(self, path: str, *, authenticated: bool = True) -> ApiResponse:
+            if path == "/health":
+                assert not authenticated
+                return ApiResponse(200, {"status": "ok"}, auth_mode=mode)
+            assert path == "/api/v1/devices" and self.has_token == (mode == "token")
+            return ApiResponse(200, [])
+
+    def prompt(label: str) -> str:
+        prompts.append(label)
+        return "fixture"
+
+    monkeypatch.setattr(physical_soak, "ApiClient", FakeClient)
+    monkeypatch.setattr(physical_soak, "getpass", prompt)
+    with pytest.raises(SystemExit, match="exactly one"):
+        asyncio.run(physical_soak.main())
+    assert prompts[-2:] == ["MQTT subscriber username: ", "MQTT subscriber password: "]
+    assert ("Administrator token: " in prompts) == (mode == "token")
