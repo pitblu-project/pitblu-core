@@ -49,9 +49,7 @@ reboot. It checks service state, installed version, local health and Bluetooth
 when finished.
 
 The administrator token appears **once**. Save it in a password manager at
-that moment. Do not paste it into chat, a command, a screenshot or a log.
-Do not delete the database to recover a lost token; use a planned local
-recovery procedure.
+that moment.
 
 The installer checks the effective configured API port and passes it to guided configuration.
 For later CLI calls on a custom port, pass `--port PORT` before the command.
