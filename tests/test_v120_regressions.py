@@ -15,6 +15,7 @@ from pitblu_core import bluez
 from pitblu_core.adapters.base import AdapterError
 from pitblu_core.adapters.simulated import SimulatedIGrillAdapter
 from pitblu_core.api import create_app
+from pitblu_core.auth import AdministratorTokens
 from pitblu_core.deployment import main as deployment_main
 from pitblu_core.events import EventBus, EventType, TelemetryEvent
 from pitblu_core.models import (
@@ -289,6 +290,7 @@ def test_b09_preflight_port_uses_runtime_configuration(
 ) -> None:
     database = tmp_path / "state.sqlite3"
     store = AdministrativeStore(database)
+    AdministratorTokens(store).bootstrap()
     store.close()
     config = tmp_path / "config.yaml"
     config.write_text("server:\n  port: 9001\n", encoding="utf-8")
@@ -328,8 +330,10 @@ def test_discovery_selection_survives_scan_and_expires() -> None:
 def test_atomic_snapshot_route_and_diagnostics() -> None:
     store = AdministrativeStore()
     try:
+        token = AdministratorTokens(store).bootstrap()
         with TestClient(
-            create_app(adapter=SimulatedIGrillAdapter(clock=utc_now), store=store)
+            create_app(adapter=SimulatedIGrillAdapter(clock=utc_now), store=store),
+            headers={"Authorization": "Bearer " + token},
         ) as api:
             operation: dict[str, Any] = api.post("/api/v1/scans", json={}).json()
             for _ in range(100):

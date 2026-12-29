@@ -11,6 +11,7 @@ from fastapi.testclient import TestClient
 from pitblu_core.adapters.base import AdapterError
 from pitblu_core.adapters.simulated import SimulatedIGrillAdapter
 from pitblu_core.api import create_app
+from pitblu_core.auth import AdministratorTokens
 from pitblu_core.configuration import ConfigurationManager
 from pitblu_core.connection import BackoffPolicy
 from pitblu_core.events import EventBus, EventType, TelemetryEvent
@@ -632,8 +633,10 @@ def test_mqtt_failure_is_visible_without_secrets_and_shutdown_cancels_retry(
     monkeypatch.setattr("pitblu_core.api.MqttPublisher", Publisher)
     store = AdministrativeStore()
     config = ConfigurationManager(store, environ={"PITBLU_MQTT__ENABLED": "true"})
+    token = AdministratorTokens(store).bootstrap()
     with TestClient(
-        create_app(adapter=SimulatedIGrillAdapter(), store=store, configuration=config)
+        create_app(adapter=SimulatedIGrillAdapter(), store=store, configuration=config),
+        headers={"Authorization": "Bearer " + token},
     ) as client:
         assert client.get("/health").json() == {"status": "ok"}
         assert client.get("/ready").status_code == 503

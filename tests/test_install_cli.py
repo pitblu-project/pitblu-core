@@ -82,14 +82,16 @@ def test_dependency_install_defaults_to_no(tmp_path: Path, monkeypatch: Any) -> 
     assert "No deployment changes were made" in output.getvalue()
 
 
+@pytest.mark.parametrize("answer", ["", "y", "n"])
 def test_fresh_install_delegates_fixed_commands_and_warns_about_one_time_token(
-    tmp_path: Path, monkeypatch: Any
+    tmp_path: Path, monkeypatch: Any, answer: str
 ) -> None:
     deploy = tmp_path / "deploy"
     deploy.mkdir()
     script = deploy / "manage.sh"
     script.write_text("#!/bin/sh\n", encoding="utf-8")
-    terminal, output = _terminal(["", "y"])
+    terminal, output = _terminal([answer, "", "y"])
+    options = ("none",) if answer == "n" else ()
     commands: list[tuple[str, ...]] = []
     runner = FakeRunner(
         [
@@ -103,7 +105,8 @@ def test_fresh_install_delegates_fixed_commands_and_warns_about_one_time_token(
     monkeypatch.setattr("pitblu_core.install_cli.platform_checks", lambda: [])
     ports: list[int] = []
 
-    def healthy_client(*, port: int) -> Any:
+    def healthy_client(*, port: int, ipv6: bool) -> Any:
+        assert not ipv6
         ports.append(port)
         return type(
             "HealthyClient",
@@ -115,7 +118,7 @@ def test_fresh_install_delegates_fixed_commands_and_warns_about_one_time_token(
 
     def record_command(command: Sequence[str]) -> int:
         commands.append(tuple(command))
-        if tuple(command) == ("sudo", "bash", str(script), "install"):
+        if tuple(command) == ("sudo", "bash", str(script), "install", *options):
             (tmp_path / "opt" / "current").mkdir(parents=True)
             (tmp_path / "opt" / "current" / "api-port").write_text("8123\n")
         return 0
@@ -133,12 +136,13 @@ def test_fresh_install_delegates_fixed_commands_and_warns_about_one_time_token(
     assert app.deploy("install") == 0
     assert ports == [8123]
     assert commands == [
-        ("sudo", "bash", str(script), "install"),
+        ("sudo", "bash", str(script), "install", *options),
         ("sudo", "systemctl", "enable", "--now", "pitblu-core.service"),
         ("/usr/local/bin/pitblu-core-config", "--port", "8123"),
     ]
-    assert "shown once" in output.getvalue()
-    assert "secure password manager" in output.getvalue()
+    assert ("shown once" in output.getvalue()) == (answer != "n")
+    assert ("secure password manager" in output.getvalue()) == (answer != "n")
+    assert "every local user" in output.getvalue()
 
 
 def test_installer_refuses_running_whole_workflow_as_root(tmp_path: Path) -> None:
@@ -167,6 +171,7 @@ def test_deployment_script_manages_launcher_lifecycle() -> None:
     assert 'install_launcher_link "$install_launcher"' in script
     assert 'install_launcher_link "$config_launcher"' in script
     assert "remove_config_launcher" in script
+    assert "runtime-endpoint" in script
     uninstall = script.rsplit("    uninstall)", 1)[1].split(";;", 1)[0]
     assert "remove_config_launcher" in uninstall
     assert "install_launcher" not in uninstall
@@ -195,7 +200,7 @@ def test_dependency_install_is_rechecked_before_deployment(
     deploy.mkdir()
     script = deploy / "manage.sh"
     script.write_text("#!/bin/sh\n", encoding="utf-8")
-    terminal, output = _terminal(["y"])
+    terminal, output = _terminal(["y", ""])
     runner = FakeRunner(
         [
             *_dependency_responses(missing="bluez"),

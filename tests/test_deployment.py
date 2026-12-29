@@ -124,6 +124,7 @@ def test_interactive_bootstrap_shows_token_once(
 def test_offline_cli_backup_and_validation(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     database = tmp_path / "state.sqlite3"
     store = AdministrativeStore(database)
+    AdministratorTokens(store).bootstrap()
     store.close()
     for action, extra in (("validate", []), ("backup", [str(tmp_path / "saved.sqlite3")])):
         monkeypatch.setattr(sys, "argv", ["pitblu-state", action, str(database), *extra])

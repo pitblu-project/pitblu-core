@@ -7,6 +7,7 @@ from fastapi.routing import APIRoute
 from fastapi.testclient import TestClient
 
 from pitblu_core.api import ThrottledError, create_app
+from pitblu_core.auth import AdministratorTokens
 from pitblu_core.configuration import ConfigurationManager
 from pitblu_core.security import RateLimit, RequestBounds
 from pitblu_core.storage import AdministrativeStore
@@ -54,6 +55,7 @@ def test_request_bounds_cover_chunked_payload_without_content_length() -> None:
 
 def test_api_limits_and_safe_correlation() -> None:
     store = AdministrativeStore()
+    token = AdministratorTokens(store).bootstrap()
     configuration = ConfigurationManager(
         store,
         environ={
@@ -61,7 +63,7 @@ def test_api_limits_and_safe_correlation() -> None:
         },
     )
     app = create_app(store=store, configuration=configuration)
-    with TestClient(app) as api:
+    with TestClient(app, headers={"Authorization": "Bearer " + token}) as api:
         rejected = api.put("/api/v1/config/secrets/mqtt.password", content=b"x" * 20000)
         assert rejected.status_code == 413
         first = api.post("/api/v1/config/validate", json={"values": {}})
@@ -78,6 +80,7 @@ def test_api_limits_and_safe_correlation() -> None:
 
 def test_auth_attempts_are_bounded_and_public_health_remains_available() -> None:
     store = AdministrativeStore()
+    AdministratorTokens(store).bootstrap()
     app = create_app(
         store=store,
         configuration=ConfigurationManager(
@@ -101,6 +104,7 @@ def test_sse_capacity_released_even_if_response_is_cancelled(
 ) -> None:
     async def exercise() -> None:
         store = AdministrativeStore()
+        AdministratorTokens(store).bootstrap()
         app = create_app(
             store=store,
             configuration=ConfigurationManager(

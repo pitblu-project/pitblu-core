@@ -6,6 +6,7 @@ from pathlib import Path
 from fastapi.routing import APIRoute
 
 from pitblu_core.api import create_app
+from pitblu_core.auth import AdministratorTokens
 from pitblu_core.configuration import ConfigurationManager
 from pitblu_core.events import EventType
 from pitblu_core.storage import AdministrativeStore
@@ -19,6 +20,7 @@ def test_advanced_features_covers_routes_settings_and_events() -> None:
     store = AdministrativeStore()
     try:
         configuration = ConfigurationManager(store, environ={})
+        AdministratorTokens(store).bootstrap()
         app = create_app(store=store, configuration=configuration)
         for route in app.routes:
             if not isinstance(route, APIRoute):

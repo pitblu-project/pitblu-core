@@ -1,5 +1,6 @@
 import json
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import Any, cast
 
 from fastapi import FastAPI
@@ -17,13 +18,22 @@ from pitblu_core.storage import AdministrativeStore
 def client(*, authentication: bool = False) -> tuple[TestClient, AdministrativeStore]:
     store = AdministrativeStore()
     environment = {"PITBLU_AUTH__MODE": "token"} if authentication else {}
-    config = ConfigurationManager(store, environ=environment)
+    with TemporaryDirectory() as directory:
+        path = Path(directory) / "config.yaml"
+        path.write_text("auth:\n  mode: none\n")
+        config = ConfigurationManager(
+            store, environ=environment, yaml_path=None if authentication else path
+        )
+    if authentication:
+        token = AdministratorTokens(store).bootstrap()
     app = create_app(
         adapter=SimulatedIGrillAdapter(4, clock=utc_now),
         store=store,
         configuration=config,
     )
-    return TestClient(app), store
+    if authentication:
+        app.state.test_token = token
+    return TestClient(app, base_url="http://127.0.0.1", client=("127.0.0.1", 1234)), store
 
 
 def completed_operation(api: TestClient, operation_id: str) -> dict[str, Any]:
@@ -75,6 +85,8 @@ def test_device_and_operation_contract() -> None:
         assert patched["friendlyName"] == "Patio thermometer"
         assert not patched["automaticReconnection"]
 
+        reconnect = api.post(f"/api/v1/devices/{device_id}/reconnect")
+        assert completed_operation(api, reconnect.json()["operationId"])["status"] == "succeeded"
         first = api.post(f"/api/v1/devices/{device_id}/disconnect")
         second = api.post(f"/api/v1/devices/{device_id}/disconnect")
         assert first.status_code == second.status_code == 202
@@ -97,7 +109,7 @@ def test_device_and_operation_contract() -> None:
 
 def test_authentication_rotation_and_safe_errors() -> None:
     api, store = client(authentication=True)
-    token: str = cast(FastAPI, api.app).state.bootstrap_token
+    token: str = cast(FastAPI, api.app).state.test_token
     headers = {"Authorization": f"Bearer {token}"}
     with api:
         assert api.get("/health").status_code == 200
@@ -124,7 +136,7 @@ def test_authentication_rotation_and_safe_errors() -> None:
 
 def test_documentation_routes_require_configured_authentication() -> None:
     api, store = client(authentication=True)
-    token: str = cast(FastAPI, api.app).state.bootstrap_token
+    token: str = cast(FastAPI, api.app).state.test_token
     with api:
         for path in ("/openapi.json", "/docs", "/redoc"):
             assert api.get(path).status_code == 401
@@ -208,7 +220,7 @@ def test_managed_api_rejects_disabling_authentication_and_remains_startable(
             ):
                 assert rejected.status_code == 422
                 assert rejected.json()["error"]["code"] == "validation_error"
-                assert "managed service requires token authentication" in rejected.text
+                assert "change authentication only in local YAML" in rejected.text
             after = api.get("/api/v1/config")
             assert after.headers["etag"] == version
             assert after.json() == before.json()
@@ -231,12 +243,13 @@ def test_configuration_patch_returns_and_persists_canonical_values() -> None:
     environment = {"PITBLU_MQTT__HOST": "broker.local", "PITBLU_MQTT__ENABLED": "true"}
     store = AdministrativeStore()
     configuration = ConfigurationManager(store, environ=environment)
+    token = AdministratorTokens(store).bootstrap()
     configuration.update({"mqtt.enabled": False}, expected_version=1)
     app = create_app(adapter=SimulatedIGrillAdapter(), store=store, configuration=configuration)
     values = {"mqtt.enabled": "false", "mqtt.port": "1884", "polling.probe_interval": "7.5"}
     expected = {"mqtt.enabled": False, "mqtt.port": 1884, "polling.probe_interval": 7.5}
     try:
-        with TestClient(app) as api:
+        with TestClient(app, headers={"Authorization": "Bearer " + token}) as api:
             path = "/api/v1/config"
             before = api.get(path)
             result = api.post(f"{path}/validate", json={"values": values})
@@ -327,6 +340,7 @@ def test_partial_device_patch_preserves_omitted_name_and_allows_explicit_clear()
 
 def test_cors_allows_config_version_headers_without_bypassing_authentication() -> None:
     store = AdministrativeStore()
+    token = AdministratorTokens(store).bootstrap()
     origin = "https://frontend.example"
     configuration = ConfigurationManager(
         store,
@@ -350,7 +364,7 @@ def test_cors_allows_config_version_headers_without_bypassing_authentication() -
         assert preflight.status_code == 200
         assert preflight.headers["access-control-allow-origin"] == origin
         assert api.get("/api/v1/config", headers={"Origin": origin}).status_code == 401
-        headers = {"Origin": origin, "Authorization": "Bearer " + app.state.bootstrap_token}
+        headers = {"Origin": origin, "Authorization": "Bearer " + token}
         response = api.get("/api/v1/config", headers=headers)
         assert response.status_code == 200
         exposed = {
