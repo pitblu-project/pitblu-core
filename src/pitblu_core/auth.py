@@ -30,6 +30,11 @@ class AdministratorTokens:
         record = self._store.auth_record()
         return TokenStatus(record is not None, None if record is None else record[2])
 
+    def require_configured(self) -> None:
+        record = self._store.auth_record()
+        if record is None or len(record[0]) != 16 or len(record[1]) != 32:
+            raise ValueError("bootstrap or recover an administrator token before startup")
+
     def bootstrap(self) -> str:
         if self._store.auth_record() is not None:
             raise RuntimeError("administrator token is already configured")

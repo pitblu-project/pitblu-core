@@ -11,7 +11,6 @@ from typing import Any, Literal
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from pitblu_core.auth import AdministratorTokens
 from pitblu_core.storage import AdministrativeStore
 
 
@@ -24,13 +23,13 @@ class _Section(BaseModel):
 
 
 class ServerConfig(_Section):
-    bind: Literal["127.0.0.1", "0.0.0.0"] = "127.0.0.1"
+    bind: Literal["127.0.0.1", "::1", "0.0.0.0"] = "127.0.0.1"
     port: int = Field(8080, ge=1, le=65535)
     cors_origins: list[str] = Field(default_factory=list)
 
 
 class AuthConfig(_Section):
-    mode: Literal["disabled", "token"] = "disabled"
+    mode: Literal["none", "token"] = "token"
 
 
 class BluetoothConfig(_Section):
@@ -86,7 +85,7 @@ class AppConfig(_Section):
 
     @model_validator(mode="after")
     def secure_exposure(self) -> AppConfig:
-        if self.server.bind != "127.0.0.1" and self.auth.mode != "token":
+        if self.server.bind not in {"127.0.0.1", "::1"} and self.auth.mode != "token":
             raise ValueError("non-loopback binding requires token authentication")
         return self
 
@@ -154,8 +153,7 @@ _LIMITS: dict[str, tuple[float | int | None, float | int | None]] = {
 }
 
 _ALLOWED: dict[str, list[object]] = {
-    "server.bind": ["127.0.0.1", "0.0.0.0"],
-    "auth.mode": ["disabled", "token"],
+    "server.bind": ["127.0.0.1", "::1", "0.0.0.0"],
     "mqtt.qos": [1],
 }
 
@@ -182,6 +180,14 @@ def _inflate(values: Mapping[str, Any]) -> dict[str, Any]:
     return result
 
 
+class _UniqueLoader(yaml.SafeLoader):
+    def construct_mapping(self, node: yaml.MappingNode, deep: bool = False) -> dict[Any, Any]:
+        result = super().construct_mapping(node, deep)
+        if len(result) != len(node.value):
+            raise ConfigurationValueError("duplicate YAML key")
+        return result
+
+
 class ConfigurationManager:
     def __init__(
         self,
@@ -194,21 +200,27 @@ class ConfigurationManager:
         defaults = _flatten(AppConfig().model_dump())
         self._values = defaults.copy()
         self._sources = dict.fromkeys(defaults, "default")
-        if yaml_path is not None and yaml_path.exists():
-            loaded = yaml.safe_load(yaml_path.read_text(encoding="utf-8")) or {}
+        if yaml_path is not None:
+            loaded = yaml.load(yaml_path.read_text(encoding="utf-8"), Loader=_UniqueLoader)
             if not isinstance(loaded, Mapping):
                 raise ConfigurationValueError("configuration YAML must contain an object")
+            # Validate the nested document before flattening or applying overrides.
+            AppConfig.model_validate(loaded)
             self._apply_layer(_flatten(loaded), "yaml")
         environment = os.environ if environ is None else environ
-        self._managed = environment.get("PITBLU_MANAGED") == "true"
         env_values = {
             key.removeprefix("PITBLU_").lower().replace("__", "."): yaml.safe_load(value)
             for key, value in environment.items()
             if key.startswith("PITBLU_")
             and key not in {"PITBLU_DATABASE_PATH", "PITBLU_CONFIG_FILE", "PITBLU_MANAGED"}
         }
+        if "auth.mode" in env_values and env_values["auth.mode"] != "token":
+            raise ConfigurationValueError("environment requires token mode")
         self._apply_layer(env_values, "environment")
         self._version, persisted = store.config_state()
+        # Older configuration clients persisted token even for an unrelated port edit.
+        if json.loads(persisted.pop("auth.mode", '"token"')) != "token":
+            raise ConfigurationValueError("invalid legacy authentication override")
         self._apply_layer(
             {key: json.loads(value) for key, value in persisted.items()}, "persisted_override"
         )
@@ -232,7 +244,7 @@ class ConfigurationManager:
 
     def describe(self) -> dict[str, Any]:
         defaults = _flatten(AppConfig().model_dump())
-        allowed = _ALLOWED | {"auth.mode": ["token"]} if self._managed else _ALLOWED
+        allowed = _ALLOWED | {"auth.mode": [self._config.auth.mode]}
         return {
             "version": self._version,
             "settings": {
@@ -245,7 +257,7 @@ class ConfigurationManager:
                     "minimum": _LIMITS.get(key, (None, None))[0],
                     "maximum": _LIMITS.get(key, (None, None))[1],
                     "allowed": allowed.get(key),
-                    "editable": not (self._managed and key == "auth.mode"),
+                    "editable": key != "auth.mode",
                     "sensitive": False,
                     "restartRequired": True,
                 }
@@ -257,18 +269,12 @@ class ConfigurationManager:
         unknown = set(values) - set(self._values)
         if unknown:
             raise ConfigurationValueError(f"unknown configuration setting: {sorted(unknown)[0]}")
+        if "auth.mode" in values:
+            raise ConfigurationValueError("change authentication only in local YAML")
         return self._validate(self._values | dict(values))
 
     def _validate(self, values: Mapping[str, Any]) -> AppConfig:
-        candidate = AppConfig.model_validate(_inflate(values))
-        if self._managed:
-            if candidate.auth.mode != "token":
-                raise ConfigurationValueError("managed service requires token authentication")
-            if not AdministratorTokens(self._store).status().configured:
-                raise ConfigurationValueError(
-                    "bootstrap an administrator token before starting the managed service"
-                )
-        return candidate
+        return AppConfig.model_validate(_inflate(values))
 
     def update(self, values: Mapping[str, Any], expected_version: int) -> AppConfig:
         candidate = self.validate_patch(values)

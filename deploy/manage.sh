@@ -122,7 +122,12 @@ source_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)
 [[ -f "$source_dir/pyproject.toml" ]] || fail 'Run from the unpacked source release.'
 if [[ "$action" == install ]]; then
     [[ ! -e "$app/current" && ! -L "$app/current" && ! -e "$state/state.sqlite3" && ! -e "$unit" ]] || fail 'Existing deployment detected; use upgrade or restore it explicitly.'
-    [[ -t 1 ]] || fail 'Installation requires a terminal for one-time token display.'
+    mode=${2-token}
+    if [[ "$mode" == token && ! -t 1 ]]; then
+        [[ ! -e /root/pitblu-core-initial-token && ! -L /root/pitblu-core-initial-token ]] || fail 'Secure the existing initial-token file before installing.'
+    fi
+    [[ "$mode" == token || "$mode" == none ]] || fail 'Choose token or none.'
+    [[ ! -e "$config/config.yaml" && ! -e "$config/environment" ]] || fail 'Existing configuration detected; inspect before installing.'
 else
     validate_release "$app/current" >/dev/null
 fi
@@ -157,11 +162,20 @@ if [[ "$action" == upgrade ]]; then
     # Never silently restart an old binary against a partially migrated database.
     trap 'printf "Upgrade failed; service remains stopped. Restore backup: %s\n" "$backup_dir" >&2' ERR
 else
-    runuser -u pitblu-core -- "$release/venv/bin/pitblu-state" bootstrap "$state/state.sqlite3"
+    if [[ "$mode" == none ]]; then
+        sed -i 's/^  mode: token$/  mode: none/' "$config/config.yaml"
+        grep -qx '  mode: none' "$config/config.yaml" || fail 'Cannot configure local access.'
+        runuser -u pitblu-core -- "$release/venv/bin/pitblu-state" initialise "$state/state.sqlite3"
+    elif [[ -t 1 ]]; then
+        runuser -u pitblu-core -- "$release/venv/bin/pitblu-state" bootstrap "$state/state.sqlite3"
+    else
+        runuser -u pitblu-core -- "$release/venv/bin/pitblu-state" initialise "$state/state.sqlite3"
+        "$release/venv/bin/pitblu-state" provision "$state/state.sqlite3" "/root/pitblu-core-initial-token"
+    fi
 fi
 # Use systemd itself to parse EnvironmentFile (never source it as shell code).
 # Match the service's fixed environment; the file overrides these defaults.
-port=$(systemd-run --quiet --wait --pipe --collect \
+endpoint=$(systemd-run --quiet --wait --pipe --collect \
     --property=User=pitblu-core --property=Group=pitblu-core \
     --property=SupplementaryGroups=bluetooth \
     --property="WorkingDirectory=$state" \
@@ -170,10 +184,14 @@ port=$(systemd-run --quiet --wait --pipe --collect \
     --setenv="PITBLU_CONFIG_FILE=$config/config.yaml" \
     --setenv="PITBLU_DATABASE_PATH=$state/state.sqlite3" \
     --setenv=PYTHONDONTWRITEBYTECODE=1 --setenv=PYTHONUNBUFFERED=1 \
-    "$release/venv/bin/pitblu-state" runtime-port "$state/state.sqlite3")
+    "$release/venv/bin/pitblu-state" runtime-endpoint "$state/state.sqlite3")
+[[ "$endpoint" =~ ^([46])\ ([0-9]{1,5})$ ]] || fail 'Invalid effective API endpoint.'
+family=${BASH_REMATCH[1]}
+port=${BASH_REMATCH[2]}
 [[ "$port" =~ ^[0-9]{1,5}$ ]] && (( port >= 1 && port <= 65535 )) || fail 'Invalid effective API port.'
 printf '%s\n' "$port" > "$release/api-port"
-chmod 0644 "$release/api-port"
+printf '%s\n' "$family" > "$release/api-family"
+chmod 0644 "$release/api-port" "$release/api-family"
 ln -sfn "$release" "$app/current"
 install_launcher_link "$install_launcher" "$app/current/venv/bin/pitblu-core-install"
 install_launcher_link "$config_launcher" "$app/current/venv/bin/pitblu-core-config"
@@ -184,5 +202,5 @@ if [[ "$action" == upgrade ]]; then
     trap - ERR
     printf 'Upgrade started. Verify systemctl status, health and authenticated telemetry.\n'
 else
-    printf 'Installed but not started. Save the token. Start explicitly with: sudo systemctl enable --now pitblu-core\n'
+    printf 'Installed but not started. Start explicitly with: sudo systemctl enable --now pitblu-core\n'
 fi

@@ -124,17 +124,24 @@ class InstallApplication:
                     )
                 )
                 return 1
+        options: tuple[str, ...] = ()
         if action == "install":
-            self.terminal.heading("Administrator token")
+            self.terminal.heading("Administrator access")
             self.terminal.write(
-                "The administrator token will be shown once by the installer. Save it now in a "
-                "secure password manager; it cannot be displayed again."
+                "Without a token, every local user and program can control the gateway. "
+                "This option only works on loopback."
             )
+            if self.terminal.confirm("Use an administrator token (recommended)?", default=True):
+                self.terminal.write(
+                    "The token will be shown once. Save it in a secure password manager."
+                )
+            else:
+                options = ("none",)
         self.terminal.write(
             "The next step uses sudo for the dedicated service account, protected application "
             "directories, versioned installation and systemd service."
         )
-        if self._foreground(("sudo", "bash", str(script), action)) != 0:
+        if self._foreground(("sudo", "bash", str(script), action, *options)) != 0:
             self.terminal.result(CheckResult(ResultLevel.FAIL, "Deployment", f"{action} failed"))
             return 1
         if (
@@ -146,9 +153,14 @@ class InstallApplication:
             self.terminal.result(CheckResult(ResultLevel.FAIL, "Service", "could not start"))
             return 1
         port = self._installed_port()
-        result = self._post_install_check(port=port)
+        family = self._deployment_root / "current" / "api-family"
+        ipv6 = family.is_file() and family.read_text().strip() == "6"
+        result = self._post_install_check(port=port, ipv6=ipv6)
         if result == 0 and self.terminal.confirm("Open guided configuration now?", default=True):
-            result = self._foreground(("/usr/local/bin/pitblu-core-config", "--port", str(port)))
+            flags = ("--ipv6",) if ipv6 else ()
+            result = self._foreground(
+                ("/usr/local/bin/pitblu-core-config", *flags, "--port", str(port))
+            )
         return result
 
     def _deployment_script(self) -> Path:
@@ -189,7 +201,7 @@ class InstallApplication:
             raise ApiError("The validated installation API port is invalid")
         return port
 
-    def _post_install_check(self, *, port: int) -> int:
+    def _post_install_check(self, *, port: int, ipv6: bool) -> int:
         self.terminal.heading("Post-install checks")
         checks = service_checks(self._commands)
         version = self._commands.run(
@@ -210,7 +222,7 @@ class InstallApplication:
             )
         )
         try:
-            ApiClient(port=port).wait_for_health()
+            ApiClient(port=port, ipv6=ipv6).wait_for_health()
             checks.append(CheckResult(ResultLevel.PASS, "Local API", "healthy"))
         except ApiError as exc:
             checks.append(CheckResult(ResultLevel.FAIL, "Local API", str(exc)))

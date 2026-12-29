@@ -22,11 +22,14 @@ def startup_configuration(
     filename = environment.get("PITBLU_CONFIG_FILE")
     if filename is not None and not Path(filename).is_file():
         raise ValueError("configured startup file is missing")
-    return ConfigurationManager(
+    configuration = ConfigurationManager(
         store,
         yaml_path=Path(filename) if filename else None,
         environ=environment,
     )
+    if configuration.config.auth.mode == "token":
+        AdministratorTokens(store).require_configured()
+    return configuration
 
 
 def backup_database(source: Path, destination: Path) -> None:
@@ -48,16 +51,16 @@ def backup_database(source: Path, destination: Path) -> None:
         raise
 
 
-def bootstrap(database: Path) -> None:
+def bootstrap(database: Path, *, recover: bool = False) -> None:
     if not sys.stdout.isatty():
         raise ValueError("token bootstrap requires a terminal; never redirect it to a log")
     store = AdministrativeStore(database)
     try:
         tokens = AdministratorTokens(store)
-        if tokens.status().configured:
+        if not recover and tokens.status().configured:
             print("Administrator token already configured; unchanged.")
         else:
-            token = tokens.bootstrap()
+            token = tokens.rotate() if recover else tokens.bootstrap()
             print("Save this administrator token securely; it is shown only once:")
             print(token)
     finally:
@@ -66,13 +69,38 @@ def bootstrap(database: Path) -> None:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=("bootstrap", "backup", "validate", "runtime-port"))
+    parser.add_argument(
+        "action",
+        choices=(
+            "bootstrap",
+            "recover",
+            "initialise",
+            "provision",
+            "backup",
+            "validate",
+            "runtime-port",
+            "runtime-endpoint",
+        ),
+    )
     parser.add_argument("database", type=Path)
     parser.add_argument("destination", nargs="?", type=Path)
     args = parser.parse_args()
     os.umask(0o077)
-    if args.action == "bootstrap":
-        bootstrap(args.database)
+    if args.action == "initialise":
+        AdministrativeStore(args.database).close()
+    elif args.action == "provision":
+        if args.destination is None or not args.database.is_file():
+            parser.error("provision requires an existing database and a new private file")
+        with (
+            closing(AdministrativeStore(args.database)) as store,
+            args.destination.open("x", encoding="ascii") as private,
+        ):
+            private.write(AdministratorTokens(store).bootstrap() + "\n")
+        print("Collect the administrator token from the protected initial-token file.")
+    elif args.action in {"bootstrap", "recover"}:
+        if args.action == "recover" and not args.database.is_file():
+            parser.error("recovery requires an existing database")
+        bootstrap(args.database, recover=args.action == "recover")
     elif args.action == "backup":
         if args.destination is None:
             parser.error("backup requires a new destination path")
@@ -91,7 +119,10 @@ def main() -> None:
             ) from None
         finally:
             store.close()
-        if args.action == "runtime-port":
+        if args.action == "runtime-endpoint":
+            family = "6" if configuration.config.server.bind == "::1" else "4"
+            print(f"{family} {configuration.config.server.port}")
+        elif args.action == "runtime-port":
             print(configuration.config.server.port)
         else:
             print("Managed startup configuration validated.")

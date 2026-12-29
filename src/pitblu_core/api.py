@@ -97,6 +97,20 @@ def _validation_details(exc: RequestValidationError) -> list[dict[str, object]]:
     ]
 
 
+def _local_request(request: Request) -> bool:
+    hosts = request.headers.getlist("host")
+    return (
+        request.client is not None
+        and request.client.host in {"127.0.0.1", "::1"}
+        and len(hosts) == 1
+        and re.fullmatch(r"(?:127\.0\.0\.1|\[::1\]|localhost)(?::[0-9]{1,5})?", hosts[0])
+        is not None
+        and "origin" not in request.headers
+        and "referer" not in request.headers
+        and "sec-fetch-site" not in request.headers
+    )
+
+
 def create_app(
     *,
     adapter: DeviceAdapter | None = None,
@@ -147,9 +161,8 @@ def create_app(
     mutation_limit = RateLimit(startup.security.mutations_per_minute)
     authentication_jobs: set[asyncio.Task[bool]] = set()
     sse_clients = 0
-    bootstrap_token = None
-    if config.config.auth.mode == "token" and not tokens.status().configured:
-        bootstrap_token = tokens.bootstrap()
+    if startup.auth.mode == "token":
+        tokens.require_configured()
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI):  # type: ignore[no-untyped-def]
@@ -211,7 +224,6 @@ def create_app(
     app.state.tokens = tokens
     app.state.events = events
     app.state.mqtt = None
-    app.state.bootstrap_token = bootstrap_token
     app.add_middleware(RequestBounds, maximum_bytes=startup.security.maximum_body_bytes)
 
     if config.config.server.cors_origins:
@@ -229,7 +241,10 @@ def create_app(
         request.state.correlation_id = (
             supplied if re.fullmatch(r"[A-Za-z0-9._-]{1,64}", supplied) else uuid4().hex
         )
-        response = await call_next(request)
+        if startup.auth.mode == "none" and not _local_request(request):
+            response: Response = _error(request, "local_only", "local client required", 403)
+        else:
+            response = await call_next(request)
         response.headers["x-correlation-id"] = request.state.correlation_id
         response.headers["Cache-Control"] = "no-store"
         response.headers["X-Content-Type-Options"] = "nosniff"
@@ -266,7 +281,7 @@ def create_app(
         return _error(request, "authentication_required", "valid bearer token required", 401)
 
     async def authenticate(request: Request) -> None:
-        if startup.auth.mode != "disabled":
+        if startup.auth.mode == "token":
             if retry := authentication_limit.retry_after():
                 raise ThrottledError(retry)
             authorization = request.headers.get("authorization", "")
@@ -324,7 +339,8 @@ def create_app(
         }
 
     @app.get("/health")
-    async def health() -> dict[str, str]:
+    async def health(response: Response) -> dict[str, str]:
+        response.headers["X-PitBlu-Auth-Mode"] = startup.auth.mode
         return {"status": "ok"}
 
     @app.get("/ready", dependencies=[Depends(authenticate)])
@@ -343,6 +359,7 @@ def create_app(
         return {
             "status": "degraded" if mqtt_status["state"] not in {"connected", "disabled"} else "ok",
             "version": __version__,
+            "authMode": startup.auth.mode,
             "time": utc_now().isoformat(),
             "mqtt": mqtt_status,
             "deviceRuntime": service.diagnostics(),
@@ -497,8 +514,6 @@ def create_app(
         except ValueError as exc:
             raise StateConflictError("configuration version is invalid") from exc
         try:
-            if body.values.get("auth.mode") == "token" and not tokens.status().configured:
-                raise StateConflictError("rotate an administrator token before enabling token mode")
             config.update(body.values, expected)
         except VersionConflictError as exc:
             raise StateConflictError(
@@ -532,6 +547,8 @@ def create_app(
 
     @app.post("/api/v1/auth/token/rotate")
     async def rotate_token(_auth: protected) -> dict[str, str]:
+        if startup.auth.mode != "token":
+            raise StateConflictError("token rotation requires token mode")
         return {"token": tokens.rotate()}
 
     return app
@@ -550,14 +567,12 @@ def run() -> None:
         configuration = startup_configuration(store, os.environ)
         application = create_app(store=store, configuration=configuration)
         config: ConfigurationManager = application.state.configuration
-        bootstrap_token: str | None = application.state.bootstrap_token
-        if bootstrap_token is not None:
-            print(f"Initial administrator token (shown once): {bootstrap_token}")
         server_config = uvicorn.Config(
             application,
             host=config.config.server.bind,
             port=config.config.server.port,
             access_log=False,
+            proxy_headers=False,
             timeout_graceful_shutdown=15,
         )
         GracefulServer(server_config, application.state.events).run()
