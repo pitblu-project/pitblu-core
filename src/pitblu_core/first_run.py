@@ -22,8 +22,22 @@ max-width:90%}button{background:#064b98;color:white;border:0;border-radius:.5rem
 <p><label><input type="radio" name="mode" required value="token"> TOKEN (recommended)</label>
 <br>Keep the administrator token shown in the terminal.</p>
 <p><label><input type="radio" name="mode" required value="none"> NONE (loopback only)</label>
-<br>Every local user and program gets administrator access. Only choose this on a private Pi.</p>
+<br>Every local user and program gets administrator access. Use only on a private Pi.
+Never forward a NONE console.</p>
 <button>Continue installation</button></form></html>"""
+
+
+def show_tunnel(terminal: Terminal, endpoint: str) -> None:
+    """Keep the browser's Host and Origin identical at both ends of SSH."""
+    terminal.write(
+        "From a trusted computer, use a second terminal. Replace USER@PI with your "
+        "usual SSH destination and use the same SSH options."
+    )
+    terminal.write(f"ssh -N -o ExitOnForwardFailure=yes -L {endpoint}:{endpoint} USER@PI")
+    terminal.write(
+        "Only open the address above once SSH connects. If forwarding fails, stop. "
+        "Press Ctrl+C in the second terminal when finished."
+    )
 
 
 def choose_mode(terminal: Terminal) -> str:
@@ -120,11 +134,14 @@ def choose_mode(terminal: Terminal) -> str:
 
     with HTTPServer(("127.0.0.1", 0), Handler) as server:
         host = f"127.0.0.1:{server.server_port}"
-        terminal.write(f"On this Pi open http://{host}/")
+        terminal.write(f"Setup address: http://{host}/")
         terminal.write(f"One-time setup code (10 minutes): {code}")
+        terminal.write("On the Pi, open the address directly. For headless setup choose TOKEN.")
+        show_tunnel(terminal, host)
         server.timeout = 1
         while not selected and attempts < 5 and monotonic() < deadline:
             server.handle_request()
     if not selected:
         raise ApiError("Setup expired or too many attempts. Run install again.")
+    terminal.write("Close the setup tab and stop any setup tunnel now.")
     return selected

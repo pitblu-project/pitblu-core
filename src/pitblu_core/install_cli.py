@@ -9,7 +9,7 @@ from collections.abc import Callable, Sequence
 from pathlib import Path
 
 from pitblu_core.api_client import ApiClient, ApiError
-from pitblu_core.first_run import choose_mode
+from pitblu_core.first_run import choose_mode, show_tunnel
 from pitblu_core.system_checks import (
     CommandRunner,
     Dependency,
@@ -134,6 +134,7 @@ class InstallApplication:
                     )
                 )
                 return 1
+        mode = ""
         options: tuple[str, ...] = ()
         if action == "install":
             self.terminal.heading("Administrator access")
@@ -176,7 +177,17 @@ class InstallApplication:
         )
         if result == 0 and action == "install":
             host = "[::1]" if ipv6 else "127.0.0.1"
-            self.terminal.write(f"Open http://{host}:{port}/ and choose Add thermometer.")
+            endpoint = f"{host}:{port}"
+            self.terminal.write(f"Console address: http://{endpoint}/")
+            if mode == "token":
+                show_tunnel(self.terminal, endpoint)
+                self.terminal.write(
+                    "Sign in with your administrator token, then choose Add thermometer."
+                )
+            else:
+                self.terminal.write(
+                    "On the Pi only, choose Add thermometer. Never forward this port."
+                )
             return result
         if result == 0 and self.terminal.confirm("Open guided configuration now?", default=True):
             flags = ("--ipv6",) if ipv6 else ()

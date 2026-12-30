@@ -9,8 +9,22 @@ development, API access and integration settings, see
 
 With the current source, open `http://127.0.0.1:8080/` on the Pi in a modern
 browser. Use the configured port and, for IPv6 loopback, `[::1]`. Check the
-service is running first. Never forward this page or enter the token on a
-different computer. Sign out or reload to clear the token from the page.
+service is running first. Sign out or reload to clear the token from the page.
+
+For a headless Pi in **TOKEN** mode, open a terminal on your trusted computer.
+Use your usual SSH destination and options. For the default port run
+
+```bash
+ssh -N -o ExitOnForwardFailure=yes -L 127.0.0.1:8080:127.0.0.1:8080 USER@PI
+```
+
+Keep both addresses and ports identical to the printed console address.
+If the port is busy or SSH fails, stop and resolve the conflict before
+opening the page. Once connected, open the console address on your computer,
+sign in with the administrator token and choose **Add thermometer**.
+Sign out and press Ctrl+C in the tunnel terminal when finished.
+Never tunnel a **NONE** console.
+
 In local mode, anyone using the Pi can open the console. Installation and
 authentication recovery still require the local tools. Upgrading leaves the
 chosen mode and listener unchanged.

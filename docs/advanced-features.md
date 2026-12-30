@@ -34,7 +34,9 @@ The current source serves the sign-in shell and static assets on the numeric
 loopback address at the running port. Use a direct connection without a proxy.
 The shell contains no credentials. The page keeps a supplied bearer token in
 memory and sends it only on same-origin requests without redirects or cookies.
-Use a trusted local browser. Sign out before leaving the Pi.
+For headless access to a TOKEN console, the [SSH tunnel](user-guide.md#local-console)
+carries the connection unchanged. The browser must use the exact numeric host
+and port so Host and Origin still match. Never forward a NONE console.
 
 The console uses `GET /admin/state` for service, radio and device snapshots
 and `GET /admin/settings` for running and saved intervals, listener details

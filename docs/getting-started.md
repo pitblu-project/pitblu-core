@@ -98,22 +98,42 @@ The installer asks for `sudo` when needed. It creates a dedicated service accoun
 protected configuration and state, and a versioned Python environment. It does
 not overwrite an existing installation; use **upgrade** for that.
 
-The published v1.3.0 archive always uses a token. For a fresh installation
-from the current source, use a private terminal and a modern browser on the
-Pi. A headless SSH session alone cannot open the setup page.
+### Browser setup
 
-1. Open the temporary address printed by the installer on the Pi itself.
-   Enter the one-time code within ten minutes. After five failed attempts
-   or expiry, run the install command again. Never forward the listener.
-2. Select **TOKEN** (recommended) or **NONE** and continue. NONE gives every
-   local program full control and keeps the API on loopback.
-3. Close the temporary page. Return to the terminal to complete installation
-   and start Core. In TOKEN mode the installer displays the administrator
-   token once. Store it in a password manager. Keep terminal output private.
+The published v1.3.0 archive always uses a token. For a fresh installation
+from current source, keep the installer terminal private and open.
+
+On a Pi with a desktop, open the printed setup address directly. On Raspberry
+Pi OS Lite, use a trusted computer with an existing SSH connection to the Pi.
+You can leave the Pi without a screen, keyboard or desktop.
+
+1. If using SSH, open a second terminal on your computer. Copy the installer's
+   SSH command. Replace `USER@PI` with your usual login and host or SSH alias.
+   Include any usual key or port options before the destination. For example,
+   **only if the installer shows port 49152**, use
+
+   ```bash
+   ssh -N -o ExitOnForwardFailure=yes -L 127.0.0.1:49152:127.0.0.1:49152 USER@PI
+   ```
+
+   Check the host identity. SSH normally stays silent after connecting. Keep
+   it running. If SSH fails or the port is busy, do not enter any credentials.
+   Close any previous tunnel you own. If necessary, cancel the installer at
+   the unanswered setup prompt and start it again for a new port and code.
+2. Open the exact printed `http://127.0.0.1` address including its port in a
+   modern browser. Enter the one-time code within ten minutes. After expiry
+   or five failed attempts, close the tunnel and restart the setup command.
+3. Choose **TOKEN** for headless access. **NONE** gives every local program
+   full control. Only use it on a private Pi with local access.
+4. Choose **Continue installation**. Close the tab and press Ctrl+C in the
+   tunnel terminal. Return to the installer. Save the administrator token
+   shown once in a password manager. The setup code cannot sign you in.
 
 Answer **Yes** to **Enable and start pitblu-core now?** to run the service now
 and after a reboot. The local API, which is how software talks to the gateway,
-listens at `127.0.0.1:8080` by default. This address is accessible only on the Pi.
+listens at `127.0.0.1:8080` by default. It stays on loopback.
+For headless access, use the new [console tunnel](user-guide.md#local-console)
+printed after the checks, then open the console address on your computer.
 Post-install checks should show the service active, the installed version and a
 healthy local API.
 

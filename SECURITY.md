@@ -23,7 +23,12 @@ local software.  MQTT still needs its own broker permissions and TLS policy.
 The built-in console serves its static shell to direct numeric loopback
 clients. Use a trusted local browser and check the listener before signing
 in. The page holds the administrator token in memory until sign-out or
-reload. Never proxy or forward the console. In local mode a same-origin
+reload. Never expose the console through a network listener or web proxy.
+For headless setup and the TOKEN console only, use the
+[SSH instructions](docs/getting-started.md#browser-setup). Trust both hosts,
+verify the SSH destination and bind both ends to numeric loopback on the same
+port. Stop if forwarding fails. Another local service could receive the secret.
+In local mode a same-origin
 browser on the Pi can perform the documented console actions.
 
 Fresh guided installation opens a temporary IPv4 loopback port before
@@ -32,7 +37,7 @@ browser metadata and a random 192-bit code kept in process memory. One
 valid submission, five unsuccessful form attempts or ten minutes ends
 the choice. Only the mode reaches the deployment command. This page does
 not run during upgrades or service startup. Use a private terminal and
-browser on the Pi and close the temporary page after submitting.
+trusted browser. Close the temporary page and any setup tunnel after submitting.
 
 ## Operating limits
 

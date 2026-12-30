@@ -1,6 +1,7 @@
 import io
+import socket
 from concurrent.futures import ThreadPoolExecutor
-from http.client import HTTPConnection
+from http.client import HTTPResponse
 from queue import Queue
 
 import pytest
@@ -36,24 +37,31 @@ def test_choice(mode: str, monkeypatch: pytest.MonkeyPatch) -> None:
         origin = "http://" + host
 
         def post(choice: str, secret: str, site: str = origin, target: str = host) -> int:
-            conn = HTTPConnection(host, timeout=3)
-            conn.request(
-                "POST",
-                "/",
-                f"mode={choice}&code={secret}",
-                {
-                    "Host": target,
-                    "Origin": site,
-                    "Sec-Fetch-Site": "same-origin",
-                    "Content-Type": "application/x-www-form-urlencoded",
-                },
+            # Send headers and body together. On Windows a second send can race
+            # the server closing a request rejected at the header checks.
+            address, port = host.split(":")
+            body = f"mode={choice}&code={secret}"
+            request = (
+                f"POST / HTTP/1.1\r\nHost: {target}\r\nOrigin: {site}\r\n"
+                "Sec-Fetch-Site: same-origin\r\n"
+                "Content-Type: application/x-www-form-urlencoded\r\n"
+                f"Content-Length: {len(body)}\r\n\r\n{body}"
             )
-            response = conn.getresponse()
-            response.read()
-            conn.close()
-            return response.status
+            with socket.create_connection((address, int(port)), timeout=3) as conn:
+                conn.sendall(request.encode("ascii"))
+                with HTTPResponse(conn) as response:
+                    response.begin()
+                    response.read()
+                    return response.status
 
         try:
+            assert "headless setup" in terminal.lines.get(timeout=3)
+            assert "second terminal" in terminal.lines.get(timeout=3)
+            assert terminal.lines.get(timeout=3) == (
+                f"ssh -N -o ExitOnForwardFailure=yes -L {host}:{host} USER@PI"
+            )
+            assert post("none", code, "http://127.0.0.1:1") == 403
+            assert post("none", code, target="127.0.0.1:1") == 403
             assert post("none", code, "null") == 403
             assert post("none", code, target="example.org") == 403
             assert post("none", "wrong") == 403
@@ -79,3 +87,9 @@ def test_choice(mode: str, monkeypatch: pytest.MonkeyPatch) -> None:
 def test_redirected_output() -> None:
     with pytest.raises(ApiError):
         first_run.choose_mode(Terminal(output_stream=io.StringIO()))
+
+
+def test_ipv6_tunnel_uses_brackets_and_preserves_port() -> None:
+    screen = Screen()
+    first_run.show_tunnel(Terminal(output_stream=screen), "[::1]:8123")
+    assert "-L [::1]:8123:[::1]:8123 USER@PI" in screen.getvalue()

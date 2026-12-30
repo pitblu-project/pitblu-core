@@ -145,6 +145,8 @@ def test_fresh_install_delegates_fixed_commands_and_warns_about_one_time_token(
     assert ("Synthetic readings" in output.getvalue()) is simulate
     assert sum(c[0] == "bluetoothctl" for c in runner.commands) == (0 if simulate else 2)
     assert "http://127.0.0.1:8123/" in output.getvalue()
+    assert ("-L 127.0.0.1:8123:127.0.0.1:8123 USER@PI" in output.getvalue()) == (answer != "n")
+    assert ("Never forward" in output.getvalue()) == (answer == "n")
     assert ports == [8123]
     assert commands == [
         ("sudo", "bash", str(script), "install", *options),

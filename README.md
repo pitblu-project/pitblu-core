@@ -13,8 +13,9 @@ offers [local access without a token](docs/user-guide.md#administrator-access)
 on a trusted Pi.  Every local user and program then has administrator access.
 The published v1.3.0 installer still requires a token.
 
-Fresh guided installation from source needs a browser on the Pi for the
-one-time access choice. The current source includes a [local administration console](docs/user-guide.md#local-console)
+For a fresh installation from source, use a browser on the Pi or
+[set up a headless Pi over SSH](docs/getting-started.md#browser-setup).
+The current source includes a [local administration console](docs/user-guide.md#local-console)
 at `http://127.0.0.1:8080/` on the Pi by default. The published v1.3.0
 archive does not include the console.
 
