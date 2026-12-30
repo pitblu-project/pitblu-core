@@ -220,8 +220,15 @@ PATCH leaves the device unchanged. Changing `discoveryId` requires disconnection
 and a valid discovery selection; make this an explicit hardware-identity action.
 Disabling automatic reconnection cancels waiting retries. An attempt already
 running may finish and an established connection remains. Re-enabling it resumes
-eligible recovery. Startup recovery requires desired state `connected` and
-automatic reconnection enabled.
+eligible recovery. Startup recovery requires desired state `connected`,
+automatic reconnection enabled and an identity for the running adapter.
+
+Changing mode keeps registration IDs and desired states. REST still lists
+inactive registrations as disconnected, with no current readings or heartbeat
+source. They emit no live SSE or MQTT telemetry and cannot reserve the adapter.
+A connection request or a cross-mode identity change returns HTTP 409. For
+an older registration without an identity, scan and explicitly select a fresh
+`discoveryId` with PATCH before connecting. Names never determine the source.
 
 Explicit disconnect persists desired state `disconnected`, stops polling and
 cancels recovery. If physical release fails, the operation fails, the still-connected

@@ -146,11 +146,13 @@ class AdministrationService:
         self.last_failure_detail: str | None = None
 
     def matches_adapter(self, row: dict[str, object]) -> bool:
-        if not row.get("identity"):
-            return True
-        return (row["identity"] == "simulated-igrill-v202") == (
-            self.adapter.source.value == "simulated"
-        )
+        return self._matches_identity(row.get("identity"))
+
+    def _matches_identity(self, identity: object) -> bool:
+        if not isinstance(identity, str) or not identity:
+            # A legacy discovery ID or display name cannot establish provenance.
+            return False
+        return (identity == "simulated-igrill-v202") == (self.adapter.source.value == "simulated")
 
     async def start(self) -> None:
         self.store.interrupt_operations(utc_now().isoformat())
@@ -170,7 +172,7 @@ class AdministrationService:
 
     async def _register_heartbeat(self, device_id: str) -> None:
         row = self.store.device(device_id)
-        if row is None:
+        if row is None or not self.matches_adapter(row):
             return
         await self.telemetry.register_heartbeat(device_id, self.adapter.source)
         if row["desired_state"] == "disconnected":
@@ -361,7 +363,6 @@ class AdministrationService:
             "identity": candidate._identity,
         }
         self.store.save_device(row)
-        self.telemetry.ensure_heartbeat(device_id, self.adapter.source)
         self._schedule(self._register_heartbeat(device_id))
         return self._device_view(row)
 
@@ -376,6 +377,11 @@ class AdministrationService:
 
     def _device_view(self, row: dict[str, object]) -> dict[str, object]:
         device_id = str(row["device_id"])
+        if not self.matches_adapter(row):
+            return _device_view(row) | {
+                "observedState": "disconnected",
+                "heartbeat": self.telemetry.inactive_heartbeat(),
+            }
         self.telemetry.ensure_heartbeat(device_id, self.adapter.source)
         return _device_view(row) | {
             "heartbeat": self.telemetry.heartbeat(
@@ -399,12 +405,19 @@ class AdministrationService:
         if update_friendly_name:
             values["friendly_name"] = friendly_name
         if discovery_id is not None:
+            stored = self.store.device(device_id)
+            if stored is None:
+                raise ResourceNotFoundError("device not found")
+            if stored.get("identity") and not self.matches_adapter(stored):
+                raise StateConflictError("Registration belongs to the other adapter")
             if self._owner == device_id:
                 raise StateConflictError("disconnect before selecting a device identity")
             candidate = self._selection(discovery_id)
             if candidate is None:
                 raise StateConflictError("discovery result is no longer available")
-            if candidate._identity is not None and any(
+            if not self._matches_identity(candidate._identity):
+                raise StateConflictError("Select a known identity on this adapter")
+            if any(
                 row["device_id"] != device_id and row.get("identity") == candidate._identity
                 for row in self.store.devices()
             ):
@@ -420,9 +433,14 @@ class AdministrationService:
                 task.cancel()
         elif automatic_reconnection is True:
             row = self.store.device(device_id)
-            if row and row["desired_state"] == "connected" and self._owner is None:
+            if (
+                row
+                and self.matches_adapter(row)
+                and row["desired_state"] == "connected"
+                and self._owner in {None, device_id}
+            ):
                 self._owner = device_id
-            self._resume_recovery(device_id)
+                self._resume_recovery(device_id)
         return self.device(device_id)
 
     async def delete_device(self, device_id: str) -> None:
@@ -458,7 +476,7 @@ class AdministrationService:
         if row is None:
             raise ResourceNotFoundError("device not found")
         if not self.matches_adapter(row):
-            raise StateConflictError("Registration belongs to the other adapter")
+            raise StateConflictError("Select a registration with a known identity on this adapter")
         if self._closing:
             raise StateConflictError("service is stopping")
         if device_id in self._deleting:
@@ -792,6 +810,7 @@ class AdministrationService:
             and device_id not in self._deleting
             and not self._active_operation(device_id)
             and row
+            and self.matches_adapter(row)
             and row["auto_reconnect"]
             and row["desired_state"] == "connected"
         )
