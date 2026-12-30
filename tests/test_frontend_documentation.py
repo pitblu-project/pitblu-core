@@ -46,3 +46,25 @@ def test_advanced_features_covers_routes_settings_and_events() -> None:
         assert "| `B/v1/devices/{deviceId}/heartbeat` | Yes |" in guide
     finally:
         store.close()
+
+
+def test_console_navigation_and_guide() -> None:
+    root = Path(__file__).parents[1]
+    page = (root / "src/pitblu_core/web/index.html").read_text(encoding="utf8")
+    guide = (root / "docs/user-guide.md").read_text(encoding="utf8")
+    assert re.findall(r'<section id="(.*?)"', page) == ["overview", "thermometers", "advanced"]
+    for label in (
+        "Overview",
+        "Thermometers",
+        "Advanced",
+        "Reconnect to Weber® iGrill",
+        "Enable Bluetooth On RaspberryPi®",
+        "Restart pitblu-core services",
+        "Reboot Raspberry Pi®",
+        "Change administrator password",
+        "Generate / rotate API token",
+        "Scan for thermometers",
+    ):
+        assert label in page and label in guide
+    assert 'href="https://github.com/pitblu-project/pitblu-core"' in page
+    assert 'id="network"' not in page

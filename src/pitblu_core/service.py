@@ -145,6 +145,13 @@ class AdministrationService:
         self.last_failure_type: str | None = None
         self.last_failure_detail: str | None = None
 
+    def matches_adapter(self, row: dict[str, object]) -> bool:
+        if not row.get("identity"):
+            return True
+        return (row["identity"] == "simulated-igrill-v202") == (
+            self.adapter.source.value == "simulated"
+        )
+
     async def start(self) -> None:
         self.store.interrupt_operations(utc_now().isoformat())
         self._discovery_task = asyncio.create_task(self._discovery_loop())
@@ -153,7 +160,8 @@ class AdministrationService:
             await self._register_heartbeat(device_id)
             self.store.update_device(device_id, {"observed_state": "disconnected"})
             if (
-                row["desired_state"] == "connected"
+                self.matches_adapter(row)
+                and row["desired_state"] == "connected"
                 and row["auto_reconnect"]
                 and self._owner is None
             ):
@@ -446,8 +454,11 @@ class AdministrationService:
     def start_connection_operation(
         self, device_id: str, action: Literal["connect", "disconnect", "reconnect"]
     ) -> dict[str, object]:
-        if self.store.device(device_id) is None:
+        row = self.store.device(device_id)
+        if row is None:
             raise ResourceNotFoundError("device not found")
+        if not self.matches_adapter(row):
+            raise StateConflictError("Registration belongs to the other adapter")
         if self._closing:
             raise StateConflictError("service is stopping")
         if device_id in self._deleting:

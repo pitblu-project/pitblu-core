@@ -47,7 +47,11 @@ class GracefulServer(uvicorn.Server):
             )
 
     async def start_console(self, account: Account) -> None:
-        web = WebAccess(self.config.loaded_app, account)
+        web = WebAccess(
+            self.config.loaded_app,
+            account,
+            core=self.config.app if isinstance(self.config.app, FastAPI) else None,
+        )
         config = uvicorn.Config(
             RequestBounds(web, maximum_bytes=8192),
             ws="none",

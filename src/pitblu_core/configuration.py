@@ -27,6 +27,7 @@ class _Section(BaseModel):
 
 
 class ServerConfig(_Section):
+    api_enabled: bool = True
     bind: Literal["127.0.0.1", "::1", "0.0.0.0"] = "127.0.0.1"
     port: int = Field(8080, ge=1, le=65535)
     cors_origins: list[str] = Field(default_factory=list)
@@ -99,6 +100,7 @@ _DESCRIPTIONS = {
     "security.mutations_per_minute": "Process-wide authenticated mutation rate; burst at most ten.",
     "security.maximum_body_bytes": "Maximum buffered request body size in bytes.",
     "security.maximum_sse_clients": "Maximum simultaneous SSE connections.",
+    "server.api_enabled": "Allow consumer REST and SSE access.",
     "server.bind": "API listen address; non-loopback requires token authentication.",
     "server.port": "API TCP port.",
     "server.cors_origins": "Explicit browser origins; empty disables CORS.",
@@ -261,7 +263,7 @@ class ConfigurationManager:
                     "minimum": _LIMITS.get(key, (None, None))[0],
                     "maximum": _LIMITS.get(key, (None, None))[1],
                     "allowed": allowed.get(key),
-                    "editable": key != "auth.mode",
+                    "editable": key not in {"auth.mode", "server.api_enabled"},
                     "sensitive": False,
                     "restartRequired": True,
                 }

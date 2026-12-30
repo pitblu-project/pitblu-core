@@ -35,6 +35,10 @@ def private(address: str) -> bool:
     return any(ip in network for network in NETWORKS)
 
 
+def valid_password(value: str) -> bool:
+    return len(value.strip()) >= 15 and len(value) <= 128
+
+
 def digest(password: str, salt: str) -> str:
     return hashlib.scrypt(
         password.encode(),
@@ -126,7 +130,7 @@ def generate(address: str, port: int, username: str, password: str) -> Account:
                 "365",
                 "-sha256",
                 "-subj",
-                "/CN=PitBlu Core",
+                "/CN=pitblu-core",
                 "-addext",
                 f"subjectAltName=IP:{address}",
                 "-addext",
@@ -200,11 +204,7 @@ def configure(terminal: Terminal, suggestion: str, api_port: int) -> Account:
         warnings.simplefilter("error", getpass.GetPassWarning)
         while True:
             password = terminal.secret("New console password (15 to 128 characters)")
-            if (
-                len(password.strip()) >= 15
-                and len(password) <= 128
-                and password == terminal.secret("Repeat password")
-            ):
+            if valid_password(password) and password == terminal.secret("Repeat password"):
                 return generate(address, port, name, password)
             terminal.write("Check the password length and make sure both entries match.")
 
@@ -266,7 +266,7 @@ def main() -> int:
         "Replace console credentials and certificate on restart?"
     ):
         return 1
-    terminal.heading("PitBlu Core console")
+    terminal.heading("pitblu-core console")
     terminal.write("Use a new password.  Keep it separate from your Pi password and API token.")
     port = int(API_PORT.read_text().strip())
     account = configure(terminal, sys.argv[1] if len(sys.argv) == 2 else "", port)

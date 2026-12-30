@@ -178,3 +178,37 @@ def test_ipv6_filtered_echo(monkeypatch: pytest.MonkeyPatch) -> None:
     assert route["gateway"] == "fe80::1"
     assert route["link"] == "Connected"
     assert "reachability" not in route
+
+
+def test_network_interfaces(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.setattr(console, "Path", lambda base, device: tmp_path / device)
+    for dev, detail in [("wired", "device"), ("wifi", "phy80211")]:
+        (tmp_path / dev / detail).mkdir(parents=True)
+    (tmp_path / "wired/type").write_text("1")
+
+    async def read(*args: str) -> str:
+        if args[0] == "iw":
+            assert args == ("iw", "dev", "wifi", "link")
+            return "    SSID: Test network"
+        if args[0] in {"iwgetid", "ping"}:
+            raise OSError
+        if "route" in args:
+            assert args[-3:] == ("table", "main", "default")
+            if "-6" in args:
+                return "[]"
+            return (
+                '[{"dev":"wrong","dst":"192.0.2.0/24"},'
+                '{"dst":"default","dev":"wired","gateway":"192.0.2.1"}]'
+            )
+        if "wired" in args:
+            return '[{"operstate":"UP","addr_info":[{"family":"inet","local":"192.0.2.2"}]}]'
+        return '[{"ifname":"wifi","operstate":"UP"},{"ifname":"wired"},{"ifname":"../bad"}]'
+
+    monkeypatch.setattr(console, "_read", read)
+    primary, ipv6, wifi = asyncio.run(console.network())
+    assert primary["interface"] == "wired" and primary["medium"] == "Ethernet"
+    assert primary["gateway"] == "192.0.2.1" and primary["address"] == "192.0.2.2"
+    assert "reachability" not in primary
+    assert ipv6["link"] == "No default route"
+    assert wifi["medium"] == "Wi-Fi" and wifi["ssid"] == "Test network"

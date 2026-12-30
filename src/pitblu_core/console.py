@@ -19,6 +19,7 @@ ASSETS = {
     "/console.js": "console.js",
     "/console.css": "console.css",
 }
+SWITCHES = ("mqtt.enabled", "server.api_enabled", "simulation.enabled")
 EDITABLE = ("bluetooth.scan_duration", "polling.probe_interval", "polling.battery_interval")
 
 
@@ -56,8 +57,10 @@ def admitted(request: Request, port: int, *, https_host: str | None = None) -> b
         )
     if headers.getlist("origin") != origin:
         return False
-    if https_host and path in {"/admin/login", "/admin/logout"}:
+    if https_host and path in {"/admin/login", "/admin/logout", "/admin/control"}:
         return request.method == "POST"
+    if https_host and path.endswith("/reconnect"):
+        return False
     if request.method == "PATCH":
         return path == "/admin/settings"
     return request.method == "POST" and bool(
@@ -84,6 +87,24 @@ def asset(path: str, mode: str) -> Response:
             "Cross-Origin-Opener-Policy": "same-origin",
         },
     )
+
+
+async def ssid(interface: str) -> str:
+    for command in (("iwgetid", interface, "--raw"), ("iw", "dev", interface, "link")):
+        with contextlib.suppress(OSError, TimeoutError):
+            text = await _read(*command)
+            if command[0] == "iw":
+                text = next(
+                    (
+                        line.strip()[6:]
+                        for line in text.splitlines()
+                        if line.strip().startswith("SSID: ")
+                    ),
+                    "",
+                )
+            if text.strip():
+                return text.strip()
+    return ""
 
 
 async def family_route(family: str) -> dict[str, str]:
@@ -126,7 +147,7 @@ async def family_route(family: str) -> dict[str, str]:
             result["medium"] = "Wi-Fi"
             if state == "UP":
                 with contextlib.suppress(OSError, TimeoutError):
-                    result["ssid"] = (await _read("iwgetid", interface, "--raw")).strip()
+                    result["ssid"] = await ssid(interface)
         elif (directory / "device").exists() and (directory / "type").read_text().strip() == "1":
             result["medium"] = "Ethernet"
         if "gateway" in result and state == "UP":
@@ -142,4 +163,37 @@ async def family_route(family: str) -> dict[str, str]:
 async def network() -> list[dict[str, str]]:
     if sys.platform != "linux":
         return []
-    return list(await asyncio.gather(family_route("4"), family_route("6")))
+    routes = list(await asyncio.gather(family_route("4"), family_route("6")))
+    try:
+        for row in json.loads(await _read("ip", "-j", "-4", "address", "show")):
+            dev = row["ifname"]
+            if not re.fullmatch(r"[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,14}", dev) or dev == routes[0].get(
+                "interface"
+            ):
+                continue
+            directory = Path("/sys/class/net", dev)
+            wifi = (directory / "wireless").exists() or (directory / "phy80211").exists()
+            if not wifi and (routes[0].get("interface") or not (directory / "device").exists()):
+                continue
+            connected = row.get("operstate") == "UP"
+            item = {
+                "family": "IPv4",
+                "interface": dev,
+                "medium": "Wi-Fi" if wifi else "Network",
+                "link": {"UP": "Connected", "DOWN": "Disconnected"}.get(
+                    row.get("operstate"), "Unknown"
+                ),
+                "address": ", ".join(
+                    str(ip_address(a["local"]))
+                    for a in row.get("addr_info", [])
+                    if a.get("family") == "inet"
+                    and not a.get("tentative")
+                    and not a.get("dadfailed")
+                ),
+            }
+            if wifi and connected:
+                item["ssid"] = await ssid(dev)
+            routes.append(item)
+    except (OSError, TimeoutError, ValueError, TypeError, KeyError, AttributeError):
+        pass
+    return routes

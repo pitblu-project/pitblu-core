@@ -2,8 +2,11 @@ import asyncio
 import io
 import json
 import os
+import platform
 import socket
 import sys
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from ipaddress import IPv4Network
 from pathlib import Path
@@ -13,7 +16,7 @@ import uvicorn
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from pitblu_core import first_run, web_access
+from pitblu_core import appliance, first_run, web_access
 from pitblu_core.api import create_app
 from pitblu_core.auth import AdministratorTokens
 from pitblu_core.configuration import ConfigurationManager
@@ -283,3 +286,278 @@ def test_upgrade_missing_or_unverified_console(
     with pytest.raises(OSError):
         first_run.finish(terminal, upgrade=True)
     assert not screen.getvalue()
+
+
+CONTROL = "/admin/control"
+ACTION = {"action": "rotate", "password": SECRET, "confirm": True}
+
+
+def signed_in(app: FastAPI, account: first_run.Account, password: str = SECRET) -> TestClient:
+    app.state.web_enabled = True
+    gateway = web_access.WebAccess(app, account, core=app)
+    client = TestClient(
+        RequestBounds(gateway, maximum_bytes=8192),
+        base_url=URL,
+        client=("10.1.2.4", 1234),
+        headers=BROWSER,
+    )
+    client.headers[web_access.SESSION] = client.post(
+        "/admin/login", json={**LOGIN, "password": password}
+    ).json()["session"]
+    return client
+
+
+def sandbox(store: AdministrativeStore, path: Path) -> FastAPI:
+    return create_app(
+        store=store, configuration=ConfigurationManager(store, yaml_path=path, environ={})
+    )
+
+
+def switch(client: TestClient, field: str, value: bool, *, confirmed: bool = True) -> int:
+    version = client.get("/admin/settings").json()["version"]
+    headers = {"If-Match": f'"{version}"'}
+    if confirmed:
+        headers["X-PitBlu-Confirm"] = field
+    return client.patch(
+        "/admin/settings", headers=headers, json={"values": {field: value}}
+    ).status_code
+
+
+@pytest.mark.parametrize("mode", ["none", "token"])
+def test_access_switches(tmp_path: Path, account: first_run.Account, mode: str) -> None:
+    path = tmp_path / "configuration.yaml"
+    path.write_text(f"auth: {{mode: {mode}}}\nsimulation: {{enabled: true}}\nmqtt: {{tls: true}}")
+    with closing(AdministrativeStore()) as store:
+        store.put_secret("mqtt.password", "do-not-display", "test")
+        token = AdministratorTokens(store).bootstrap() if mode == "token" else ""
+        auth = {"Authorization": "Bearer " + token} if token else {}
+        key = "server.api_enabled"
+        app = sandbox(store, path)
+        with TestClient(
+            app, base_url="http://127.0.0.1:8080", client=("127.0.0.1", 1234), headers=auth
+        ) as api:
+            client = signed_in(app, account)
+            assert api.get("/api/v1/status").status_code == 200
+            assert (
+                api.patch(
+                    "/api/v1/config", json={"values": {key: False}}, headers={"If-Match": '"0"'}
+                ).status_code
+                == 422
+            )
+            assert switch(client, key, False, confirmed=False) == 422
+            assert switch(client, key, False) == 200
+            assert switch(client, "mqtt.enabled", True) == 200
+            saved = client.get("/admin/settings")
+            assert "do-not-display" not in saved.text
+            assert saved.json()["settings"][key]["running"] is True
+            assert saved.json()["settings"][key]["value"] is False
+            assert saved.json()["settings"]["mqtt.enabled"]["value"] is True
+            assert switch(client, "mqtt.enabled", False) == 200
+            assert store.get_secret("mqtt.password") == "do-not-display"
+        app = sandbox(store, path)
+        with TestClient(
+            app, base_url="http://127.0.0.1:8080", client=("127.0.0.1", 1234), headers=auth
+        ) as api:
+            assert app.state.startup.mqtt.tls
+            assert api.get("/health").status_code == 200
+            for route in [
+                "/api/v1/status",
+                "/api/v1/events/stream",
+                "/docs",
+                "/ready",
+                "/admin/state",
+            ]:
+                assert api.get(route, headers={"X-PitBlu-Console": "1"}).status_code == 403
+            assert api.post("/api/v1/scans", json={}).status_code == 403
+            client = signed_in(app, account)
+            assert client.get("/admin/state").json()["apiEnabled"] is False
+            assert client.get("/api/v1/events/stream").status_code == 403
+            assert client.get("/api/v1/status").status_code == 403
+            assert client.post("/api/v1/scans", json={}).status_code == 202
+            assert switch(client, key, True) == 200
+            response = client.post(CONTROL, json=ACTION)
+            if mode == "none":
+                assert (
+                    response.status_code == 409
+                    and not AdministratorTokens(store).status().configured
+                )
+            else:
+                assert response.headers["cache-control"] == "no-store"
+                replacement = response.json()["token"]
+                assert replacement not in client.get("/admin/state").text
+        app = sandbox(store, path)
+        with TestClient(app, base_url="http://127.0.0.1:8080", client=("127.0.0.1", 1234)) as api:
+            assert app.state.startup.auth.mode == mode
+            if mode == "token":
+                assert api.get("/api/v1/status", headers=auth).status_code == 401
+                auth = {"Authorization": "Bearer " + replacement}
+            assert api.get("/api/v1/status", headers=auth).status_code == 200
+
+
+def test_password_revocation(tmp_path: Path, account: first_run.Account) -> None:
+    path = tmp_path / "settings.yaml"
+    path.write_text("simulation: {enabled: true}\nauth: {mode: none}")
+    new = "a new test passphrase"
+    change = {**ACTION, "action": "password", "newPassword": new, "repeat": new}
+    db = tmp_path / "state.db"
+    with closing(AdministrativeStore(db)) as store:
+        app = sandbox(store, path)
+        client = signed_in(app, account)
+        other = client.post("/admin/login", json=LOGIN).json()["session"]
+        for bad in ({"repeat": "wrong"}, {"newPassword": "short", "repeat": "short"}):
+            assert client.post(CONTROL, json=change | bad).status_code == 422
+        response = client.post(CONTROL, json=change)
+        assert response.json() == {"signedOut": True} and new not in response.text
+        assert client.get("/admin/state").status_code == 401
+        assert (
+            client.post(CONTROL, json=ACTION, headers={web_access.SESSION: other}).status_code
+            == 401
+        )
+        assert client.post("/admin/login", json=LOGIN).status_code == 401
+    with closing(AdministrativeStore(db)) as store:
+        app = sandbox(store, path)
+        client = signed_in(app, account, new)
+        assert client.post("/admin/login", json=LOGIN).status_code == 401
+        store.put_secret("console.password." + account.salt, "broken", "test")
+        with pytest.raises(ValueError):
+            signed_in(app, account)
+        assert signed_in(app, first_run.generate("10.1.2.3", 8443, "operator", SECRET))
+
+
+def test_control_guards(
+    tmp_path: Path, account: first_run.Account, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = tmp_path / "settings.yaml"
+    path.write_text("simulation: {enabled: true}\nauth: {mode: none}")
+    calls = []
+
+    async def execute(action: str, simulated: bool) -> bool:
+        calls.append(action)
+        assert simulated
+        return action == "restart"
+
+    monkeypatch.setattr(appliance, "execute", execute)
+    with closing(AdministrativeStore()) as store:
+        app = sandbox(store, path)
+        client = signed_in(app, account)
+        body = ACTION | {"action": "restart"}
+        for bad in [
+            {"Origin": "null"},
+            {"Host": "example.org"},
+            {"Sec-Fetch-Site": "cross-site"},
+            {web_access.SESSION: ""},
+        ]:
+            assert client.post(CONTROL, json=body, headers=bad).status_code in {401, 403}
+        assert client.post("/api/v1/devices/test/reconnect").status_code == 403
+        assert client.post(CONTROL, json=body | {"confirm": False}).status_code == 422
+        assert client.post(CONTROL, json=body | {"password": "bad"}).status_code == 403
+        assert client.post(CONTROL, json=body | {"action": "other"}).status_code == 409
+        assert not calls
+        assert client.post(CONTROL, json=body).status_code == 202
+        assert client.post(CONTROL, json=body | {"action": "bluetooth"}).status_code == 409
+        assert client.post(CONTROL, json=body).status_code == 429
+        assert calls == ["restart", "bluetooth"]
+
+
+def test_appliance_operations(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(appliance, "BOOT", tmp_path / "boot")
+    monkeypatch.setattr(appliance, "MODEL", tmp_path / "model")
+    monkeypatch.setattr(appliance, "RFKILL", tmp_path)
+    monkeypatch.setattr(appliance, "hostname", lambda: "gateway")
+    monkeypatch.setenv("PITBLU_MANAGED", "true")
+    monkeypatch.setenv("INVOCATION_ID", "a" * 32)
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.setattr(platform, "freedesktop_os_release", lambda: {"PRETTY_NAME": "test"})
+    calls: list[tuple[str, ...]] = []
+
+    async def read(*args: str) -> str:
+        calls.append(args)
+        if args[-1] == "show":
+            return "Powered: yes" if appliance.POWER in calls else "Powered: no"
+        return ""
+
+    monkeypatch.setattr(appliance, "_read", read)
+    assert not asyncio.run(appliance.execute("restart", False))
+    appliance.BOOT.write_text("b" * 32)
+    info = appliance.identity()
+    assert info["boot"] and info["invocation"] and info["boot"] != info["invocation"]
+    assert not asyncio.run(appliance.execute("reboot", False))
+    appliance.MODEL.write_text("Raspberry Pi fixture\0")
+    assert not asyncio.run(appliance.execute("bluetooth", False))
+    assert not asyncio.run(appliance.execute("restart something", False))
+    radio = tmp_path / "rfkill1"
+    radio.mkdir()
+    (radio / "type").write_text("bluetooth")
+    for flag in ["hard", "soft"]:
+        (radio / "soft").write_text("0")
+        (radio / "hard").write_text("0")
+        (radio / flag).write_text("1")
+        assert not asyncio.run(appliance.execute("bluetooth", False))
+    (radio / "soft").write_text("0")
+    assert not asyncio.run(appliance.execute("bluetooth", True))
+    assert calls == []
+    assert asyncio.run(appliance.execute("bluetooth", False))
+    assert calls[1] == appliance.POWER
+    assert asyncio.run(appliance.execute("reboot", True))
+    assert asyncio.run(appliance.execute("restart", True))
+    assert calls[-2:] == [appliance.REBOOT, appliance.RESTART]
+
+
+def test_physical_preflight(
+    tmp_path: Path, account: first_run.Account, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = tmp_path / "settings.yaml"
+    path.write_text("simulation: {enabled: true}\nauth: {mode: none}")
+    key = "simulation.enabled"
+    with closing(AdministrativeStore()) as store:
+        monkeypatch.setattr(appliance, "hostname", lambda: "pitblu-dev")
+        app = sandbox(store, path)
+        client = signed_in(app, account)
+        assert client.get("/admin/state").json()["gateway"]["simulatorOnly"]
+        assert switch(client, key, False) == 409
+        monkeypatch.setattr(appliance, "hostname", lambda: "gateway")
+        monkeypatch.setattr(appliance, "radio_clear", lambda: False)
+        assert switch(client, key, False) == 409
+        monkeypatch.setattr(appliance, "radio_clear", lambda: True)
+
+        async def powered() -> bool:
+            return on
+
+        monkeypatch.setattr(appliance, "powered", powered)
+        on = False
+        assert switch(client, key, False) == 409
+        on = True
+        assert switch(client, key, False) == 200
+        assert not ConfigurationManager(store, yaml_path=path).config.simulation.enabled
+        assert app.state.startup.simulation.enabled
+        assert switch(client, key, True) == 200
+
+
+def test_action_race(
+    tmp_path: Path, account: first_run.Account, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = tmp_path / "settings.yaml"
+    path.write_text("simulation: {enabled: true}")
+    with closing(AdministrativeStore()) as store:
+        original = AdministratorTokens(store).bootstrap()
+        app = sandbox(store, path)
+        client = signed_in(app, account)
+        entered = threading.Event()
+        release = threading.Event()
+
+        def verify(self: first_run.Account, name: str, password: str) -> bool:
+            entered.set()
+            return release.wait(5)
+
+        monkeypatch.setattr(first_run.Account, "verify", verify)
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            pending = pool.submit(client.post, CONTROL, json=ACTION)
+            try:
+                assert entered.wait(5)
+                assert client.post(CONTROL, json=ACTION).status_code == 429
+                assert client.post("/admin/login", json=LOGIN).status_code == 429
+                assert client.post("/admin/logout").status_code == 200
+            finally:
+                release.set()
+            assert pending.result().status_code == 401
+        assert AdministratorTokens(store).verify(original)

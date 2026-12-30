@@ -19,7 +19,7 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from starlette.types import Receive, Scope, Send
 
-from pitblu_core import __version__, console
+from pitblu_core import __version__, appliance, console
 from pitblu_core.adapters.base import DeviceAdapter
 from pitblu_core.adapters.igrill_v202 import BleakIGrillV202Adapter
 from pitblu_core.adapters.simulated import SimulatedIGrillAdapter
@@ -122,6 +122,8 @@ def create_app(
     database = store or AdministrativeStore()
     config = configuration or ConfigurationManager(database)
     startup = config.config.model_copy(deep=True)
+    if adapter is None and appliance.simulator_only() and not startup.simulation.enabled:
+        raise ConfigurationValueError("This gateway requires simulation")
     selected_adapter = adapter or (
         SimulatedIGrillAdapter(config.config.simulation.probe_count, clock=utc_now)
         if config.config.simulation.enabled
@@ -231,6 +233,8 @@ def create_app(
     app.state.service = service
     app.state.configuration = config
     app.state.tokens = tokens
+    app.state.database = database
+    app.state.startup = startup
     app.state.events = events
     app.state.mqtt = None
     app.add_middleware(RequestBounds, maximum_bytes=startup.security.maximum_body_bytes)
@@ -257,7 +261,14 @@ def create_app(
             or "x-pitblu-console" in request.headers
         )
         response: Response
-        if request.scope.get("pitblu_web"):
+        web = request.scope.get("pitblu_web")
+        if (
+            not startup.server.api_enabled
+            and path != "/health"
+            and (not web or path == "/api/v1/events/stream")
+        ):
+            response = _error(request, "api_disabled", "Integration API disabled", 403)
+        elif web:
             response = await call_next(request)
         elif browser and getattr(app.state, "web_enabled", False):
             response = _error(request, "https_required", "use the HTTPS console", 403)
@@ -538,18 +549,42 @@ def create_app(
     async def config_schema(_auth: protected) -> dict[str, Any]:
         return config_response()
 
+    def guard_patch(values: dict[str, Any], *, web: bool = False) -> None:
+        if "server.api_enabled" in values and not web:
+            raise ConfigurationValueError("Change API access in the HTTPS console")
+        if (
+            "simulation.enabled" in values
+            and appliance.simulator_only()
+            and values["simulation.enabled"] is not True
+        ):
+            raise StateConflictError("This gateway requires simulation")
+
     @app.post("/api/v1/config/validate")
     async def validate_config(body: ConfigPatchRequest, _auth: protected) -> dict[str, bool]:
+        guard_patch(body.values)
         config.validate_patch(body.values)
         return {"valid": True}
 
     @app.patch("/api/v1/config")
     async def patch_config(
+        request: Request,
         body: ConfigPatchRequest,
         response: Response,
         _auth: protected,
         if_match: Annotated[str | None, Header(alias="If-Match")] = None,
     ) -> dict[str, Any]:
+        guard_patch(body.values, web=bool(request.scope.get("pitblu_web")))
+        if (
+            "simulation.enabled" in body.values
+            and startup.simulation.enabled
+            and not config.validate_patch(body.values).simulation.enabled
+            and (
+                appliance.simulator_only()
+                or not appliance.radio_clear()
+                or await appliance.powered() is not True
+            )
+        ):
+            raise StateConflictError("Physical Bluetooth unavailable or blocked")
         if if_match is None:
             raise StateConflictError("If-Match header required")
         try:
@@ -604,40 +639,73 @@ def create_app(
         return {"token": tokens.rotate()}
 
     @app.get("/admin/state", include_in_schema=False)
-    async def console_state(_auth: protected) -> dict[str, Any]:
+    async def console_state(request: Request, _auth: protected) -> dict[str, Any]:
+        info = appliance.identity()
         return {
+            "gateway": info
+            | {
+                "managed": appliance.managed(info),
+                "radioClear": not startup.simulation.enabled and appliance.radio_clear(),
+                "simulatorOnly": appliance.simulator_only(),
+            }
+            if request.scope.get("pitblu_web")
+            else {},
+            "apiEnabled": startup.server.api_enabled,
             "service": await service_status(),
             "bluetooth": await bluetooth(),
             "server": {"bind": startup.server.bind, "port": startup.server.port},
-            "devices": [service.snapshot(str(d["deviceId"])) for d in service.devices()],
+            "devices": [
+                service.snapshot(str(d["device_id"]))
+                for d in database.devices()
+                if service.matches_adapter(d)
+            ],
         }
 
     @app.get("/admin/settings", include_in_schema=False)
-    async def console_settings(_auth: protected) -> dict[str, Any]:
+    async def console_settings(request: Request, _auth: protected) -> dict[str, Any]:
+        web = bool(request.scope.get("pitblu_web"))
         settings = config.describe()
         settings["settings"] = {
             key: settings["settings"][key]
             | {"running": getattr(getattr(startup, key.split(".")[0]), key.split(".")[1])}
-            for key in (*console.EDITABLE, "server.bind", "server.port")
+            for key in (
+                *console.EDITABLE,
+                "server.bind",
+                "server.port",
+                *(console.SWITCHES if web else ()),
+            )
         }
-        return settings | {"network": await console.network()}
+        return settings | {
+            "network": await console.network() if web else [],
+            "broker": startup.mqtt.host if web else None,
+            "tls": startup.mqtt.tls,
+        }
 
     @app.patch("/admin/settings", include_in_schema=False)
     async def save_settings(
+        request: Request,
         body: ConfigPatchRequest,
         response: Response,
         _auth: protected,
         if_match: Annotated[str | None, Header(alias="If-Match")] = None,
     ) -> dict[str, bool]:
         fields = config.describe()["settings"]
-        if not body.values or any(
-            key not in console.EDITABLE
-            or fields[key]["source"] == "environment"
-            or type(value) not in (float, int)
-            for key, value in body.values.items()
-        ):
-            raise ConfigurationValueError("unsupported console setting")
-        await patch_config(body, response, _auth, if_match)
+        web = bool(request.scope.get("pitblu_web"))
+        for key, value in body.values.items():
+            if key in console.SWITCHES and web:
+                if (
+                    type(value) is not bool
+                    or len(body.values) != 1
+                    or request.headers.getlist("x-pitblu-confirm") != [key]
+                ):
+                    raise ConfigurationValueError("Confirm one switch at a time")
+            elif key not in console.EDITABLE or type(value) not in (float, int):
+                raise ConfigurationValueError("unsupported console setting")
+            if fields[key]["source"] == "environment":
+                raise ConfigurationValueError("Managed by the environment")
+        if not body.values:
+            raise ConfigurationValueError("No settings supplied")
+        await patch_config(request, body, response, _auth, if_match)
         return {"saved": True}
 
     return app

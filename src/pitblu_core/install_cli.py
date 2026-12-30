@@ -113,7 +113,7 @@ class InstallApplication:
             self.terminal.write(r" | _ \(_) |_| _ ) |_  _")
             self.terminal.write(r" |  _/ |  _| _ \ | || |")
             self.terminal.write(r" |_| |_|\__|___/_|\_,_|")
-            self.terminal.write(" PitBlu Core")
+            self.terminal.write(" pitblu-core")
         script = self._deployment_script()
         checks = platform_checks()
         dependencies, missing = dependency_checks(self._commands)
@@ -186,7 +186,7 @@ class InstallApplication:
         hint = connection[2] if len(connection) == 4 and private(connection[2]) else ""
         if web and self._foreground((*helper, hint)) != 0:
             self.terminal.write(
-                "Core is installed. Follow the console recovery steps before starting it."
+                "pitblu-core is installed. Follow the console recovery steps before starting it."
             )
             return 1
         if (
@@ -211,7 +211,7 @@ class InstallApplication:
                 return status
             self.terminal.write("Upgrade complete. The HTTPS console is off.")
             web = self.terminal.confirm(
-                "Set up password access on your trusted home network and restart Core again?"
+                "Set up password access on your trusted home network and restart pitblu-core again?"
             )
             if web:
                 if self._foreground((*helper, hint)) != 0:

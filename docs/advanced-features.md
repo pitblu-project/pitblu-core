@@ -43,11 +43,27 @@ The console uses `GET /admin/state` for service, radio and device snapshots
 and `GET /admin/settings` for running and saved intervals, listener details
 and a best-effort check of IPv4 and IPv6 defaults in the Linux main routing
 table. Policy rules may select another route for particular traffic. Equal
-metrics or multipath routes can leave the interface ambiguous. Core uses
-iproute2, optional iwgetid and one ping per identified gateway on an active
+metrics or multipath routes can leave the interface ambiguous. pitblu-core uses
+iproute2, optional iwgetid or iw and one ping per identified gateway on an active
 link. A missing reply means unknown.
-`PATCH /admin/settings` requires If-Match and accepts only scan duration,
-probe interval and battery interval, excluding environment overrides.
+`PATCH /admin/settings` requires If-Match and accepts scan duration,
+probe interval and battery interval. The authenticated HTTPS console also
+accepts one confirmed Boolean switch at a time for MQTT, API access or
+simulation. Environment settings cannot be edited here. The service applies
+saved settings on restart. See the [controls](user-guide.md#advanced).
+
+With API access off, the API listener stays bound and serves only `/health`.
+Other requests, including readiness, generated documentation and event
+subscriptions, receive HTTP 403. Local administration clients also lose API
+access. The authenticated HTTPS console retains its restricted device and
+configuration operations. MQTT is independent. Enabling API access again
+retains the existing address, port, credentials and TOKEN or loopback-only
+NONE policy. No switch changes that policy.
+
+`POST /admin/control` is restricted to HTTPS sessions. Confirmation and the
+current console password are required for a password change, API token
+rotation, forced reconnect, Bluetooth power, service restart or host reboot.
+Treat HTTP 202 as acceptance only. Never log request bodies or token responses.
 
 The browser must use the exact numeric Host and port, same-origin Fetch
 Metadata and the X-PitBlu-Console header.  Writes require an exact Origin.
@@ -387,16 +403,16 @@ Probe replies can keep the heartbeat healthy while the battery reading expires.
 The V202 checks the battery every 300 seconds by default.  It tries on the next
 eligible probe cycle after `polling.battery_interval`, including after a failure.
 Reconnecting prompts a new attempt.  After a failed or invalid battery read,
-a disconnect or expiry, Core needs a new successful battery read.
+a disconnect or expiry, pitblu-core needs a new successful battery read.
 
 The reading expires when its age reaches `polling.battery_interval` plus
 `polling.probe_interval` plus nine times `bluetooth.read_timeout` (350 seconds by
-default).  If the battery falls due just after the check, Core can still have
+default).  If the battery falls due just after the check, pitblu-core can still have
 four probes to read.  It then waits one polling interval and reads the battery
 and four probes before publishing the next snapshot.
 
 A gap of `polling.stale_after` between snapshots also makes the battery unavailable.
-When sampling resumes, Core can report a still valid cached reading as available
+When sampling resumes, pitblu-core can report a still valid cached reading as available
 again.  This change in availability preserves `observedAt` and the original expiry
 time.  Probe replies never extend the lifetime of a battery reading.
 
@@ -599,6 +615,7 @@ most N. Integer ranges include both endpoints.
 | Setting | Package default | Constraint and purpose |
 | --- | --- | --- |
 | `server.bind` | `127.0.0.1` | `127.0.0.1`, `::1` or `0.0.0.0`; non-loopback requires token mode.  |
+| `server.api_enabled` | true | Consumer REST and SSE switch. Change in the HTTPS console. Restart required. |
 | `server.port` | 8080 | Integer 1–65535. |
 | `server.cors_origins` | `[]` | Explicit browser-origin array; empty disables CORS. |
 | `auth.mode` | `token` | `token` or local-only `none`.  Read-only via REST.  |
@@ -718,7 +735,7 @@ Guided upgrades use the managed startup settings, including environment
 and saved overrides. Only an effective simulator configuration skips the
 controller check. Physical mode requires a powered controller.
 
-The physical adapter supports Weber iGrill V202 and up to four probe channels.
+The physical adapter supports Weber® iGrill V202 and up to four probe channels.
 Do not assume another iGrill model is compatible. Simulation is selectable but
 its internal pattern/fault controls are test interfaces, not REST endpoints.
 Keep simulated data distinct from real hardware. The gateway has no durable

@@ -43,6 +43,19 @@ Without an HTTPS account, local browser access retains the API mode.
 Use [local recovery](docs/user-guide.md#console-recovery) for a lost password
 or certificate change.  Protect backups as carefully as the live account.
 
+Changing a password in the console terminates all sessions. The protected
+state database holds the replacement salted verifier for the current
+installation account. Privileged local recovery creates a new account
+identity. Restoring state or rolling back software may restore earlier
+credentials. Review access and rotate credentials after recovery.
+
+The native installer installs a polkit rule where supported. It matches the
+pitblu-core service account and system unit. It permits only restarting
+that unit and requesting an ordinary reboot through logind. It does not
+override inhibitors or authorise other units. Do not grant sudo or broaden
+system bus permissions to fix a denied action. Bluetooth power uses the
+existing Bluetooth group and never removes a radio block.
+
 ## Operating limits
 
 - The bearer-token holder is an administrator. Keep the token server-side in

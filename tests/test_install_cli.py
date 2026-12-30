@@ -143,7 +143,7 @@ def test_fresh_install_delegates_fixed_commands_and_warns_about_one_time_token(
     assert main(["install", "--simulate"] if simulate else ["install"], source_root=tmp_path) == 0
     assert ("Synthetic readings" in output.getvalue()) is simulate
     assert sum(c[0] == "bluetoothctl" for c in runner.commands) == (0 if simulate else 2)
-    assert "PitBlu Core" in output.getvalue()
+    assert "pitblu-core" in output.getvalue()
     assert "setup code" not in output.getvalue()
     assert "ssh -N" not in output.getvalue()
     helper = (

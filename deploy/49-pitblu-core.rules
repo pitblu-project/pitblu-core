@@ -1,0 +1,9 @@
+// pitblu-core managed console. Only the system service, never a user session.
+polkit.addRule(function(action, subject) {
+    if (subject.user !== "pitblu-core" ||
+        subject.system_unit !== "pitblu-core.service") return;
+    if (action.id === "org.freedesktop.systemd1.manage-units" &&
+        action.lookup("unit") === "pitblu-core.service" &&
+        action.lookup("verb") === "restart") return polkit.Result.YES;
+    if (action.id === "org.freedesktop.login1.reboot") return polkit.Result.YES;
+});

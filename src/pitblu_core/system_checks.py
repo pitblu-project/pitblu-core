@@ -30,6 +30,9 @@ DEPENDENCIES = (
     Dependency("passwd", "dedicated service account", "deployment"),
     Dependency("git", "GitHub source checkout and updates", "runtime/install"),
     Dependency("ca-certificates", "verified HTTPS connections", "runtime/install"),
+    Dependency("polkitd", "managed restart and reboot controls", "optional", required=False),
+    Dependency("iproute2", "interface and gateway details", "optional", required=False),
+    Dependency("iw", "Wi-Fi name where available", "optional", required=False),
     Dependency("curl", "optional manual HTTP checks", "optional", required=False),
     Dependency(
         "mosquitto-clients",

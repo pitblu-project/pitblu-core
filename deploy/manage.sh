@@ -19,6 +19,19 @@ config=/etc/pitblu-core
 state=/var/lib/pitblu-core
 backups=/var/backups/pitblu-core
 unit=/etc/systemd/system/pitblu-core.service
+rule=/etc/polkit-1/rules.d/49-pitblu-core.rules
+# Only replace a rule owned by this deployment.
+if [[ "$action" != backup && ( -e "$rule" || -L "$rule" ) ]]; then
+    [[ -f "$rule" && ! -L "$rule" ]] && grep -q '^// pitblu-core managed console[.]' "$rule" || fail 'Unrelated console rule. Inspect before continuing.'
+fi
+sync_rule() {
+    local source=$1
+    if [[ -f "$source" && -d "${rule%/*}" ]]; then
+        install -o root -g root -m 0644 "$source" "$rule"
+    elif [[ -f "$rule" ]]; then
+        rm "$rule"
+    fi
+}
 install_launcher=/usr/local/bin/pitblu-core-install
 config_launcher=/usr/local/bin/pitblu-core-config
 for directory in "$app" "$app/releases" "$config" "$state" "$backups"; do
@@ -89,6 +102,7 @@ restore() {
     install -o root -g pitblu-core -m 0640 "$source/config/config.yaml" "$config/config.yaml"
     install -o root -g pitblu-core -m 0640 "$source/config/environment" "$config/environment"
     install -o root -g root -m 0644 "$source/pitblu-core.service" "$unit"
+    sync_rule "$previous/49-pitblu-core.rules"
     ln -sfn "$previous" "$app/current"
     systemctl daemon-reload
 }
@@ -101,6 +115,7 @@ case "$action" in
         ;;
     uninstall)
         systemctl disable --now pitblu-core.service
+        sync_rule /dev/null
         remove_config_launcher
         if [[ -f "$unit" ]]; then
             mv "$unit" "$app/pitblu-core.service.disabled.$(date -u +%Y%m%dT%H%M%SZ)"
@@ -156,6 +171,7 @@ python3 -m venv "$release/venv"
 # Virtualenvs remain at their original absolute path; only current changes.
 chmod -R a+rX "$release"
 install -m 0644 "$source_dir/deploy/pitblu-core.service" "$release/pitblu-core.service"
+install -m 0644 "$source_dir/deploy/49-pitblu-core.rules" "$release/49-pitblu-core.rules"
 install -m 0644 "$source_dir/deploy/manage.sh" "$release/manage.sh"
 # Use systemd itself to parse EnvironmentFile (never source it as shell code).
 # Match the service's fixed environment; the file overrides these defaults.
@@ -221,6 +237,7 @@ port=${BASH_REMATCH[2]}
 printf '%s\n' "$port" > "$release/api-port"
 printf '%s\n' "$family" > "$release/api-family"
 chmod 0644 "$release/api-port" "$release/api-family"
+sync_rule "$release/49-pitblu-core.rules"
 ln -sfn "$release" "$app/current"
 install_launcher_link "$install_launcher" "$app/current/venv/bin/pitblu-core-install"
 install_launcher_link "$config_launcher" "$app/current/venv/bin/pitblu-core-config"

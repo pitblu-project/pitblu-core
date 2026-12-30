@@ -67,7 +67,13 @@ class Native:
         source = Path(__file__).resolve().parents[1]
         shutil.copytree(source / "deploy", root / "deploy")
         shutil.copyfile(source / "pyproject.toml", root / "pyproject.toml")
-        for folder in ["root", "run/lock", "etc/systemd/system", "usr/local/bin"]:
+        for folder in [
+            "root",
+            "run/lock",
+            "etc/systemd/system",
+            "etc/polkit-1/rules.d",
+            "usr/local/bin",
+        ]:
             (root / folder).mkdir(parents=True)
         self.script = root / "deploy/manage.sh"
         script = self.script.read_text()
@@ -119,6 +125,10 @@ class Native:
 def test_native_install_upgrade_restore(tmp_path: Path, choice: tuple[str, ...]) -> None:
     native = Native(tmp_path)
     output = native.run("install", *choice)
+    policy = tmp_path / "etc/polkit-1/rules.d/49-pitblu-core.rules"
+    assert policy.read_bytes() == (native.current / "49-pitblu-core.rules").read_bytes()
+    assert 'subject.system_unit !== "pitblu-core.service"' in policy.read_text()
+    assert 'action.lookup("verb") === "restart"' in policy.read_text()
     first = native.current.resolve(strict=True)
     local = choice == ("none",)
     original = native.config.read_text()
@@ -260,3 +270,12 @@ def test_refuse_orphan_console(tmp_path: Path) -> None:
     assert "Existing configuration" in native.run("install", "token", "--simulate", success=False)
     assert existing.read_text() == "existing"
     assert not native.current.exists()
+
+
+def test_custom_policy_is_preserved(tmp_path: Path) -> None:
+    native = Native(tmp_path)
+    policy = tmp_path / "etc/polkit-1/rules.d/49-pitblu-core.rules"
+    policy.write_text("unrelated policy")
+    assert "Unrelated console rule" in native.run("install", success=False)
+    assert not native.calls.exists()
+    assert policy.read_text() == "unrelated policy"

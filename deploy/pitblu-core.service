@@ -1,5 +1,5 @@
 [Unit]
-Description=Pitblu Admin Weber iGrill gateway
+Description=pitblu-core Weber® iGrill gateway
 Wants=network-online.target bluetooth.service
 After=network-online.target bluetooth.service
 StartLimitIntervalSec=60
@@ -36,7 +36,7 @@ ProtectControlGroups=true
 RestrictSUIDSGID=true
 LockPersonality=true
 RestrictRealtime=true
-RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_BLUETOOTH
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_BLUETOOTH AF_NETLINK
 CapabilityBoundingSet=
 AmbientCapabilities=
 StandardOutput=journal
