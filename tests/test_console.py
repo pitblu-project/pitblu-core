@@ -11,7 +11,7 @@ from pitblu_core.adapters.simulated import SimulatedIGrillAdapter
 from pitblu_core.api import create_app
 from pitblu_core.auth import AdministratorTokens
 from pitblu_core.configuration import ConfigurationManager
-from pitblu_core.models import utc_now
+from pitblu_core.models import DiscoveredDevice, utc_now
 from pitblu_core.storage import AdministrativeStore
 
 URL = "http://127.0.0.1:8192"
@@ -89,14 +89,21 @@ def test_browser(tmp_path: Path, mode: str, monkeypatch: pytest.MonkeyPatch) -> 
 
 def test_network(monkeypatch: pytest.MonkeyPatch) -> None:
     async def reader(*args: str) -> str:
+        if "address" in args:
+            return '[{"operstate":"UP","addr_info":[{"family":"inet","local":"192.0.2.2"}]}]'
+        if "-6" in args:
+            return "[]"
         if args[0] == "ip":
-            return '[{"dev":"test0","prefsrc":"192.0.2.2","gateway":"192.0.2.1"}]'
+            assert "default" in args and "get" not in args
+            return '[{"dst":"default","dev":"test0","prefsrc":"192.0.2.2","gateway":"192.0.2.1"}]'
         assert args[0] == "ping" and args[-1] == "192.0.2.1"
         return ""
 
     monkeypatch.setattr(sys, "platform", "linux")
     monkeypatch.setattr(console, "_read", reader)
-    assert asyncio.run(console.network())["reachability"] == "Echo received"
+    routes = asyncio.run(console.network())
+    assert routes[1]["link"] == "No default route"
+    assert routes[0]["reachability"] == "Echo received"
 
 
 def test_connected_without_probes(tmp_path: Path) -> None:
@@ -129,3 +136,45 @@ def test_connected_without_probes(tmp_path: Path) -> None:
             assert len(snapshot["probes"]) == 4
             assert all(p["fresh"] and p["presence"] == "absent" for p in snapshot["probes"])
             assert snapshot["battery"]["percentage"] == 100
+
+
+def test_same_name_different_identity(tmp_path: Path) -> None:
+    with closing(AdministrativeStore()) as store:
+        path = tmp_path / "config.yaml"
+        path.write_text("auth: {mode: none}")
+        config = ConfigurationManager(store, yaml_path=path, environ={})
+        service = create_app(
+            store=store, configuration=config, adapter=SimulatedIGrillAdapter()
+        ).state.service
+        devices = tuple(
+            DiscoveredDevice(key, "Same", "igrill-v202", None, _identity=key)
+            for key in ("first", "second")
+        )
+        service._remember_candidates(devices)
+
+        async def register() -> None:
+            ids = {service.register(d.discovery_id, None, True)["deviceId"] for d in devices}
+            assert len(ids) == 2
+            await asyncio.sleep(0)
+
+        asyncio.run(register())
+
+
+def test_ipv6_filtered_echo(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def reader(*args: str) -> str:
+        if "address" in args:
+            return '[{"operstate":"UP","addr_info":[{"family":"inet6","local":"2001:db8::1"}]}]'
+        if "route" in args:
+            return (
+                '[{"dst":"default","dev":"test1","metric":20},'
+                '{"dst":"default","dev":"test2","metric":5,"gateway":"fe80::1"}]'
+            )
+        assert args[:4] == ("ping", "-6", "-I", "test2")
+        raise TimeoutError
+
+    monkeypatch.setattr(console, "_read", reader)
+    route = asyncio.run(console.family_route("6"))
+    assert route["address"] == "2001:db8::1"
+    assert route["gateway"] == "fe80::1"
+    assert route["link"] == "Connected"
+    assert "reachability" not in route

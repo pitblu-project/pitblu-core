@@ -82,15 +82,18 @@ The installer asks for `sudo` when needed. It creates a dedicated service accoun
 protected configuration and state, and a versioned Python environment. It does
 not overwrite an existing installation; use **upgrade** for that.
 
-The published v1.3.0 archive always uses a token.  When installing from
-the newer source, press **Enter** to accept the recommended token.  Choose
-**No** only on a trusted, single-user Pi.  This gives every local program full
-control, keeps the API on loopback and skips token generation and prompts.
-Check the mode with `pitblu-core-config check` after starting the service.
+The published v1.3.0 archive always uses a token. For a fresh installation
+from the current source, use a private terminal and a modern browser on the
+Pi. A headless SSH session alone cannot open the setup page.
 
-**Save the administrator token in a password manager when it appears.** It is
-shown once and cannot be displayed again. Keep it private, like a password.
-Do not redirect the installation output into a log.
+1. Open the temporary address printed by the installer on the Pi itself.
+   Enter the one-time code within ten minutes. After five failed attempts
+   or expiry, run the install command again. Never forward the listener.
+2. Select **TOKEN** (recommended) or **NONE** and continue. NONE gives every
+   local program full control and keeps the API on loopback.
+3. Close the temporary page. Return to the terminal to complete installation
+   and start Core. In TOKEN mode the installer displays the administrator
+   token once. Store it in a password manager. Keep terminal output private.
 
 Answer **Yes** to **Enable and start pitblu-core now?** to run the service now
 and after a reboot. The local API, which is how software talks to the gateway,
@@ -104,15 +107,14 @@ Turn on the iGrill and insert a probe. Close the Weber phone app and any other
 software that might connect to it. Keep the Pi away from heat and weather while
 maintaining a dependable Bluetooth signal.
 
-With the current source and a browser on the Pi, you can instead open
+With the current source, open
 `http://127.0.0.1:8080/` using the configured port. Enter the administrator
 token if requested. Choose **Add thermometer**, **Scan nearby**, then
 **Connect** beside your iGrill. A name is optional. Check for healthy
 communication, then check each probe. See [Local console](user-guide.md#local-console).
 This option is unavailable in the published v1.3.0 archive.
 
-For terminal setup, accept **Open guided configuration now?**, then choose **Set up iGrill**. You
-can open the same workflow later:
+To register from a terminal after installation, run:
 
 ```bash
 pitblu-core-config igrill

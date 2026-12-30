@@ -26,6 +26,14 @@ in. The page holds the administrator token in memory until sign-out or
 reload. Never proxy or forward the console. In local mode a same-origin
 browser on the Pi can perform the documented console actions.
 
+Fresh guided installation opens a temporary IPv4 loopback port before
+deployment. The installer checks the exact Host and Origin, same-origin
+browser metadata and a random 192-bit code kept in process memory. One
+valid submission, five unsuccessful form attempts or ten minutes ends
+the choice. Only the mode reaches the deployment command. This page does
+not run during upgrades or service startup. Use a private terminal and
+browser on the Pi and close the temporary page after submitting.
+
 ## Operating limits
 
 - The bearer-token holder is an administrator. Keep the token server-side in

@@ -337,7 +337,9 @@ class AdministrationService:
         base = re.sub(r"[^a-z0-9]+", "-", candidate.name.lower()).strip("-")
         device_id = base or f"igrill-{uuid4().hex[:8]}"
         if self.store.device(device_id) is not None:
-            raise StateConflictError("device is already registered")
+            if not candidate._identity:
+                raise StateConflictError("ambiguous device identity")
+            device_id = f"igrill-{uuid4().hex}"
         row: dict[str, object] = {
             "device_id": device_id,
             "discovery_id": discovery_id,

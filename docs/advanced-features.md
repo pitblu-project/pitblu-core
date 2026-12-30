@@ -38,8 +38,11 @@ Use a trusted local browser. Sign out before leaving the Pi.
 
 The console uses `GET /admin/state` for service, radio and device snapshots
 and `GET /admin/settings` for running and saved intervals, listener details
-and a best-effort IPv4 route check. The latter uses Linux iproute2, optional
-iwgetid and a single gateway ping. A missing reply means unknown.
+and a best-effort check of IPv4 and IPv6 defaults in the Linux main routing
+table. Policy rules may select another route for particular traffic. Equal
+metrics or multipath routes can leave the interface ambiguous. Core uses
+iproute2, optional iwgetid and one ping per identified gateway on an active
+link. A missing reply means unknown.
 `PATCH /admin/settings` requires If-Match and accepts only scan duration,
 probe interval and battery interval, excluding environment overrides.
 

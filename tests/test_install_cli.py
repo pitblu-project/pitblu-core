@@ -90,7 +90,10 @@ def test_fresh_install_delegates_fixed_commands_and_warns_about_one_time_token(
     deploy.mkdir()
     script = deploy / "manage.sh"
     script.write_text("#!/bin/sh\n", encoding="utf-8")
-    terminal, output = _terminal([answer, "", "y"])
+    terminal, output = _terminal([""])
+    monkeypatch.setattr(
+        "pitblu_core.install_cli.choose_mode", lambda terminal: "none" if answer == "n" else "token"
+    )
     options = ("none",) if answer == "n" else ()
     commands: list[tuple[str, ...]] = []
     runner = FakeRunner(
@@ -134,11 +137,11 @@ def test_fresh_install_delegates_fixed_commands_and_warns_about_one_time_token(
     )
 
     assert app.deploy("install") == 0
+    assert "http://127.0.0.1:8123/" in output.getvalue()
     assert ports == [8123]
     assert commands == [
         ("sudo", "bash", str(script), "install", *options),
         ("sudo", "systemctl", "enable", "--now", "pitblu-core.service"),
-        ("/usr/local/bin/pitblu-core-config", "--port", "8123"),
     ]
     assert ("shown once" in output.getvalue()) == (answer != "n")
     assert ("secure password manager" in output.getvalue()) == (answer != "n")
@@ -201,6 +204,7 @@ def test_dependency_install_is_rechecked_before_deployment(
     script = deploy / "manage.sh"
     script.write_text("#!/bin/sh\n", encoding="utf-8")
     terminal, output = _terminal(["y", ""])
+    monkeypatch.setattr("pitblu_core.install_cli.choose_mode", lambda terminal: "token")
     runner = FakeRunner(
         [
             *_dependency_responses(missing="bluez"),

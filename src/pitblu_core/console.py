@@ -1,17 +1,24 @@
 """Local browser admission and read-only network diagnostics."""
 
+import asyncio
 import contextlib
 import json
 import re
 import sys
-from ipaddress import IPv4Address
+from ipaddress import ip_address
 from pathlib import Path
 
 from fastapi import Request, Response
 
 from pitblu_core.diagnostics import _read
 
-ASSETS = {"/": "index.html", "/console.js": "console.js", "/console.css": "console.css"}
+ASSETS = {
+    "/pitblu-logo.png": "pitblu-logo.png",
+    "/pitblu-header-logo.png": "pitblu-header-logo.png",
+    "/": "index.html",
+    "/console.js": "console.js",
+    "/console.css": "console.css",
+}
 EDITABLE = ("bluetooth.scan_duration", "polling.probe_interval", "polling.battery_interval")
 
 
@@ -54,7 +61,10 @@ def admitted(request: Request, port: int) -> bool:
 
 def asset(path: str, mode: str) -> Response:
     name = ASSETS[path]
-    content = (Path(__file__).parent / "web" / name).read_text(encoding="utf-8")
+    file = Path(__file__).parent / "web" / name
+    if name.endswith(".png"):
+        return Response(file.read_bytes(), media_type="image/png")
+    content = file.read_text(encoding="utf-8")
     return Response(
         content.replace("__MODE__", mode),
         media_type={"html": "text/html", "css": "text/css", "js": "text/javascript"}[
@@ -70,35 +80,60 @@ def asset(path: str, mode: str) -> Response:
     )
 
 
-async def network() -> dict[str, str]:
-    """Route lookup sends no traffic. A missing echo reply is inconclusive."""
-    result: dict[str, str] = {}
-    if sys.platform != "linux":
-        return result
+async def family_route(family: str) -> dict[str, str]:
+    result = {"family": "IPv" + family}
     try:
-        route = json.loads(await _read("ip", "-j", "route", "get", "192.0.2.1"))[0]
+        routes = json.loads(
+            await _read("ip", "-j", "-" + family, "route", "show", "table", "main", "default")
+        )
+        if not routes:
+            return result | {"link": "No default route"}
+        candidates = [
+            r for r in routes if r.get("dst") == "default" and "linkdown" not in r.get("flags", [])
+        ]
+        if not candidates:
+            return result | {"link": "Disconnected"}
+        metric = min(r.get("metric", 0) for r in candidates)
+        best = [r for r in candidates if r.get("metric", 0) == metric]
+        if len(best) != 1 or "nexthops" in best[0]:
+            return result | {"link": "Multiple routes"}
+        route = best[0]
         interface = route["dev"]
-        if (
-            interface in {".", ".."}
-            or not re.fullmatch(r"[\w.-]{1,15}", interface)
-            or interface.startswith("-")
-        ):
+        if interface in {".", ".."} or not re.fullmatch(r"[\w.][\w.-]{0,14}", interface):
             return result
-        result.update(interface=interface, address=str(IPv4Address(route["prefsrc"])))
-        if Path("/sys/class/net", interface, "wireless").exists():
+        result["interface"] = interface
+        gateway = route.get("gateway")
+        if gateway and ip_address(gateway).version == int(family):
+            result["gateway"] = str(ip_address(gateway))
+        info = json.loads(await _read("ip", "-j", "address", "show", "dev", interface))[0]
+        state = info.get("operstate")
+        result["link"] = {"UP": "Connected", "DOWN": "Disconnected"}.get(state, "Unknown")
+        result["address"] = ", ".join(
+            str(ip_address(a["local"]))
+            for a in info["addr_info"]
+            if a.get("family") == ("inet" if family == "4" else "inet6")
+            and not a.get("tentative")
+            and not a.get("dadfailed")
+        )
+        directory = Path("/sys/class/net", interface)
+        if (directory / "wireless").exists() or (directory / "phy80211").exists():
             result["medium"] = "Wi-Fi"
-            with contextlib.suppress(OSError, TimeoutError):
-                result["ssid"] = (await _read("iwgetid", interface, "--raw")).strip()
-
-        elif (
-            Path("/sys/class/net", interface, "device").exists()
-            and Path("/sys/class/net", interface, "type").read_text().strip() == "1"
-        ):
+            if state == "UP":
+                with contextlib.suppress(OSError, TimeoutError):
+                    result["ssid"] = (await _read("iwgetid", interface, "--raw")).strip()
+        elif (directory / "device").exists() and (directory / "type").read_text().strip() == "1":
             result["medium"] = "Ethernet"
-        gateway = str(IPv4Address(route["gateway"]))
-        result["gateway"] = gateway
-        await _read("ping", "-n", "-c", "1", "-W", "1", gateway)
-        result["reachability"] = "Echo received"
-    except (OSError, TimeoutError, KeyError, IndexError, ValueError, TypeError):
+        if "gateway" in result and state == "UP":
+            await _read(
+                "ping", "-" + family, "-I", interface, "-n", "-c", "1", "-W", "1", result["gateway"]
+            )
+            result["reachability"] = "Echo received"
+    except (OSError, TimeoutError, KeyError, IndexError, ValueError, TypeError, AttributeError):
         pass
     return result
+
+
+async def network() -> list[dict[str, str]]:
+    if sys.platform != "linux":
+        return []
+    return list(await asyncio.gather(family_route("4"), family_route("6")))

@@ -138,7 +138,7 @@ async function refresh() {
     for (const snapshot of devices) {
         const d = snapshot.device;
         const name = d.friendlyName || d.name || d.model;
-        telemetry(card($("summary"), name), snapshot);
+        telemetry(card($("summary"), name + " · " + d.deviceId), snapshot);
         const box = card($("devices"), name);
         add(box, "p", d.deviceId + " · " + bluetooth.source);
         telemetry(box, snapshot);
@@ -200,10 +200,14 @@ async function settings() {
     const n = data.network;
     $("network").replaceChildren();
     add($("network"), "h2", "Network · " + new Date().toLocaleTimeString());
-    add($("network"), "p", [n.medium || "Network type unknown", n.ssid, n.interface,
-        n.address || "IPv4 unavailable"].filter(Boolean).join(" · "));
-    add($("network"), "p", "Router · " + (n.gateway || "Unknown") + " · " +
-        (n.reachability || "Reachability unknown"));
+    if (!n.length) add($("network"), "p", "Network details unavailable");
+    for (const route of n) {
+        add($("network"), "p", [route.family, route.link || "Link unknown",
+            route.medium || "Type unknown", route.ssid, route.interface,
+            route.address || "Address unavailable"].filter(Boolean).join(" · "));
+        add($("network"), "p", "Router · " + (route.gateway || "Unknown") + " · " +
+            (route.reachability || "Reachability unknown"));
+    }
     const form = $("fields");
     form.replaceChildren();
     for (const [key, setting] of Object.entries(data.settings)) {
@@ -240,6 +244,7 @@ for (const page of document.querySelectorAll("section")) {
     tab.onclick = () => show(page);
 }
 show($("overview"));
+$("finish").onclick = () => run(async () => { await refresh(); show($("overview")); });
 $("add").onclick = () => show($("thermometers"));
 $("scan").onclick = () => run(scan);
 $("refresh").onclick = () => run(async () => { await refresh(); await settings(); });

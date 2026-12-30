@@ -9,6 +9,7 @@ from collections.abc import Callable, Sequence
 from pathlib import Path
 
 from pitblu_core.api_client import ApiClient, ApiError
+from pitblu_core.first_run import choose_mode
 from pitblu_core.system_checks import (
     CommandRunner,
     Dependency,
@@ -131,12 +132,15 @@ class InstallApplication:
                 "Without a token, every local user and program can control the gateway. "
                 "This option only works on loopback."
             )
-            if self.terminal.confirm("Use an administrator token (recommended)?", default=True):
+            mode = choose_mode(self.terminal)
+            if mode == "token":
                 self.terminal.write(
                     "The token will be shown once. Save it in a secure password manager."
                 )
-            else:
+            elif mode == "none":
                 options = ("none",)
+            else:
+                raise ApiError("No valid setup choice.")
         self.terminal.write(
             "The next step uses sudo for the dedicated service account, protected application "
             "directories, versioned installation and systemd service."
@@ -156,6 +160,10 @@ class InstallApplication:
         family = self._deployment_root / "current" / "api-family"
         ipv6 = family.is_file() and family.read_text().strip() == "6"
         result = self._post_install_check(port=port, ipv6=ipv6)
+        if result == 0 and action == "install":
+            host = "[::1]" if ipv6 else "127.0.0.1"
+            self.terminal.write(f"Open http://{host}:{port}/ and choose Add thermometer.")
+            return result
         if result == 0 and self.terminal.confirm("Open guided configuration now?", default=True):
             flags = ("--ipv6",) if ipv6 else ()
             result = self._foreground(
