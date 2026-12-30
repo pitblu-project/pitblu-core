@@ -10,6 +10,7 @@ from pathlib import Path
 import pytest
 
 from pitblu_core.auth import AdministratorTokens
+from pitblu_core.deployment import startup_configuration
 from pitblu_core.storage import AdministrativeStore
 
 pytestmark = pytest.mark.skipif(sys.platform != "linux", reason="Linux native deployment harness")
@@ -123,6 +124,7 @@ def test_native_install_upgrade_restore(tmp_path: Path, choice: tuple[str, ...])
     original = native.config.read_text()
     assert ("mode: none" if local else "mode: token") in original
     assert "bind: 127.0.0.1" in original
+    assert "simulation:\n  enabled: false" in original
     assert native.config.stat().st_mode & 0o777 == 0o640
     assert (first / "api-port").read_text().strip() == "8080"
     assert native.secret.exists() != local
@@ -191,3 +193,26 @@ def test_interrupted_native_provisioning(tmp_path: Path) -> None:
     assert "mode: token" in native.config.read_text()
     with closing(AdministrativeStore(native.database)) as store:
         assert store.auth_record() is None
+
+
+@pytest.mark.parametrize("mode", ["token", "none"])
+def test_native_simulator_install_and_upgrade(tmp_path: Path, mode: str) -> None:
+    native = Native(tmp_path)
+    assert "Simulator selected" in native.run("install", mode, "--simulate")
+    original = native.config.read_bytes()
+    assert native.secret.exists() == (mode == "token")
+    for phase in ("fresh", "upgrade"):
+        if phase == "upgrade":
+            native.run("upgrade")
+        assert native.config.read_bytes() == original
+        assert native.config.stat().st_mode & 0o777 == 0o640
+        with closing(AdministrativeStore(native.database)) as store:
+            config = startup_configuration(
+                store, {"PITBLU_CONFIG_FILE": str(native.config), "PITBLU_MANAGED": "true"}
+            ).config
+            assert config.simulation.enabled
+            assert config.auth.mode == mode
+            assert config.server.bind == "127.0.0.1" and config.server.port == 8080
+            assert not config.mqtt.enabled
+            if mode == "token":
+                assert AdministratorTokens(store).verify(native.secret.read_text().strip())

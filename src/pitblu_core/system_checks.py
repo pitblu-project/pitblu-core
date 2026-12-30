@@ -139,7 +139,9 @@ def platform_checks(
     return checks
 
 
-def service_checks(runner: CommandRunner | None = None) -> list[CheckResult]:
+def service_checks(
+    runner: CommandRunner | None = None, *, simulate: bool = False
+) -> list[CheckResult]:
     """Check the installed service and local Bluetooth controller."""
 
     command = runner or CommandRunner()
@@ -150,19 +152,27 @@ def service_checks(runner: CommandRunner | None = None) -> list[CheckResult]:
     else:
         checks.append(CheckResult(ResultLevel.FAIL, "Service", "not active"))
 
-    checks.append(bluetooth_check(command))
+    checks.append(bluetooth_check(command, simulate=simulate))
     return checks
 
 
-def bluetooth_check(runner: CommandRunner | None = None) -> CheckResult:
+def bluetooth_check(runner: CommandRunner | None = None, *, simulate: bool = False) -> CheckResult:
     """Check controller availability without exposing controller identifiers."""
 
+    if simulate:
+        return CheckResult(
+            ResultLevel.WARN,
+            "Simulator",
+            "Synthetic readings only. Bluetooth hardware not checked.",
+        )
     command = runner or CommandRunner()
     bluetooth = command.run(("bluetoothctl", "--timeout", "2", "show"), timeout=5)
     if bluetooth.returncode != 0:
         return CheckResult(ResultLevel.WARN, "Bluetooth", "controller status unavailable")
     if any(line.strip() == "Powered: yes" for line in bluetooth.stdout.splitlines()):
         return CheckResult(ResultLevel.PASS, "Bluetooth", "controller powered")
+    if "PowerState: off-blocked" in {line.strip() for line in bluetooth.stdout.splitlines()}:
+        return CheckResult(ResultLevel.FAIL, "Bluetooth", "controller is not powered (blocked)")
     return CheckResult(ResultLevel.FAIL, "Bluetooth", "controller is not powered")
 
 

@@ -123,6 +123,7 @@ source_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)
 if [[ "$action" == install ]]; then
     [[ ! -e "$app/current" && ! -L "$app/current" && ! -e "$state/state.sqlite3" && ! -e "$unit" ]] || fail 'Existing deployment detected; use upgrade or restore it explicitly.'
     mode=${2-token}
+    [[ $# -le 2 || ( $# == 3 && "$3" == --simulate ) ]] || fail 'Unknown install option.'
     if [[ "$mode" == token && ! -t 1 ]]; then
         [[ ! -e /root/pitblu-core-initial-token && ! -L /root/pitblu-core-initial-token ]] || fail 'Secure the existing initial-token file before installing.'
     fi
@@ -152,6 +153,11 @@ install -m 0644 "$source_dir/deploy/pitblu-core.service" "$release/pitblu-core.s
 install -m 0644 "$source_dir/deploy/manage.sh" "$release/manage.sh"
 if [[ ! -e "$config/config.yaml" ]]; then
     install -o root -g pitblu-core -m 0640 "$source_dir/deploy/config.yaml" "$config/config.yaml"
+    if [[ "$action" == install && ${3-} == --simulate ]]; then
+        sed -i '/^simulation:$/,+1 s/^  enabled: false$/  enabled: true/' "$config/config.yaml"
+        grep -A1 '^simulation:$' "$config/config.yaml" | grep -qx '  enabled: true' || fail 'Cannot configure simulator.'
+        printf 'Simulator selected. All thermometer readings are synthetic.\n'
+    fi
 fi
 if [[ ! -e "$config/environment" ]]; then
     install -o root -g pitblu-core -m 0640 /dev/null "$config/environment"

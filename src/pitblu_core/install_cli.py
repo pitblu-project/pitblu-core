@@ -58,11 +58,13 @@ class InstallApplication:
     def installed(self) -> bool:
         return (self._deployment_root / "current").exists() or self._unit_path.exists()
 
-    def check(self) -> int:
+    def check(self, *, simulate: bool = False) -> int:
         self.terminal.heading("pitblu-core installation check")
         checks = platform_checks()
         dependencies, _missing = dependency_checks(self._commands)
-        level = self.terminal.results([*checks, *dependencies, bluetooth_check(self._commands)])
+        level = self.terminal.results(
+            [*checks, *dependencies, bluetooth_check(self._commands, simulate=simulate)]
+        )
         return 1 if level is ResultLevel.FAIL else 0
 
     def guided(self) -> int:
@@ -80,7 +82,9 @@ class InstallApplication:
             return 0
         return self.deploy(action)
 
-    def deploy(self, action: str) -> int:
+    def deploy(self, action: str, *, simulate: bool = False) -> int:
+        if simulate and action != "install":
+            raise ValueError("simulation selection requires a fresh install")
         if action not in {"install", "upgrade"}:
             raise ValueError("unsupported deployment action")
         if not self.terminal.interactive:
@@ -106,7 +110,9 @@ class InstallApplication:
         script = self._deployment_script()
         checks = platform_checks()
         dependencies, missing = dependency_checks(self._commands)
-        level = self.terminal.results([*checks, *dependencies, bluetooth_check(self._commands)])
+        level = self.terminal.results(
+            [*checks, *dependencies, bluetooth_check(self._commands, simulate=simulate)]
+        )
         if level is ResultLevel.FAIL:
             return 1
         if missing and not self._install_dependencies(missing):
@@ -141,6 +147,8 @@ class InstallApplication:
                 options = ("none",)
             else:
                 raise ApiError("No valid setup choice.")
+            if simulate:
+                options = (mode, "--simulate")
         self.terminal.write(
             "The next step uses sudo for the dedicated service account, protected application "
             "directories, versioned installation and systemd service."
@@ -159,7 +167,7 @@ class InstallApplication:
         port = self._installed_port()
         family = self._deployment_root / "current" / "api-family"
         ipv6 = family.is_file() and family.read_text().strip() == "6"
-        result = self._post_install_check(port=port, ipv6=ipv6)
+        result = self._post_install_check(port=port, ipv6=ipv6, simulate=simulate)
         if result == 0 and action == "install":
             host = "[::1]" if ipv6 else "127.0.0.1"
             self.terminal.write(f"Open http://{host}:{port}/ and choose Add thermometer.")
@@ -209,9 +217,9 @@ class InstallApplication:
             raise ApiError("The validated installation API port is invalid")
         return port
 
-    def _post_install_check(self, *, port: int, ipv6: bool) -> int:
+    def _post_install_check(self, *, port: int, ipv6: bool, simulate: bool = False) -> int:
         self.terminal.heading("Post-install checks")
-        checks = service_checks(self._commands)
+        checks = service_checks(self._commands, simulate=simulate)
         version = self._commands.run(
             (
                 "/opt/pitblu-core/current/venv/bin/python",
@@ -240,8 +248,18 @@ class InstallApplication:
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="pitblu-core-install")
     subcommands = parser.add_subparsers(dest="command")
-    subcommands.add_parser("check", help="check host support and required dependencies")
-    subcommands.add_parser("install", help="perform a fresh native installation")
+    check = subcommands.add_parser(
+        "check", help="check host support and required dependencies", allow_abbrev=False
+    )
+    install = subcommands.add_parser(
+        "install", help="perform a fresh native installation", allow_abbrev=False
+    )
+    for command in (check, install):
+        command.add_argument(
+            "--simulate",
+            action="store_true",
+            help="use synthetic iGrill readings without a physical Bluetooth controller",
+        )
     subcommands.add_parser("upgrade", help="upgrade an existing native installation")
     return parser
 
@@ -253,8 +271,10 @@ def main(arguments: Sequence[str] | None = None, *, source_root: Path | None = N
         if args.command is None:
             return application.guided()
         if args.command == "check":
-            return application.check()
-        return application.deploy(args.command)
+            return application.check(simulate=args.simulate)
+        return application.deploy(
+            args.command, simulate=args.command == "install" and args.simulate
+        )
     except ApiError as exc:
         application.terminal.result(CheckResult(ResultLevel.FAIL, "Installer", str(exc)))
         return 1

@@ -8,7 +8,7 @@ from typing import Any
 import pytest
 
 from pitblu_core.api_client import ApiError, ApiResponse
-from pitblu_core.install_cli import InstallApplication, build_parser, execute_foreground
+from pitblu_core.install_cli import InstallApplication, build_parser, execute_foreground, main
 from pitblu_core.system_checks import DEPENDENCIES, CommandResult
 from pitblu_core.terminal import CheckResult, ResultLevel, Terminal
 
@@ -82,9 +82,10 @@ def test_dependency_install_defaults_to_no(tmp_path: Path, monkeypatch: Any) -> 
     assert "No deployment changes were made" in output.getvalue()
 
 
+@pytest.mark.parametrize("simulate", [False, True])
 @pytest.mark.parametrize("answer", ["", "y", "n"])
 def test_fresh_install_delegates_fixed_commands_and_warns_about_one_time_token(
-    tmp_path: Path, monkeypatch: Any, answer: str
+    tmp_path: Path, monkeypatch: Any, answer: str, simulate: bool
 ) -> None:
     deploy = tmp_path / "deploy"
     deploy.mkdir()
@@ -94,14 +95,17 @@ def test_fresh_install_delegates_fixed_commands_and_warns_about_one_time_token(
     monkeypatch.setattr(
         "pitblu_core.install_cli.choose_mode", lambda terminal: "none" if answer == "n" else "token"
     )
-    options = ("none",) if answer == "n" else ()
+    options: tuple[str, ...] = ("none",) if answer == "n" else ()
+    if simulate:
+        options = ("none" if answer == "n" else "token", "--simulate")
+    radio = [] if simulate else [CommandResult(0, "Powered: yes")]
     commands: list[tuple[str, ...]] = []
     runner = FakeRunner(
         [
             *_dependency_responses(),
-            CommandResult(0, "Powered: yes"),
+            *radio,
             CommandResult(0, "active"),
-            CommandResult(0, "Powered: yes"),
+            *radio,
             CommandResult(0, "1.1.0"),
         ]
     )
@@ -136,7 +140,10 @@ def test_fresh_install_delegates_fixed_commands_and_warns_about_one_time_token(
         effective_uid=lambda: 1000,
     )
 
-    assert app.deploy("install") == 0
+    monkeypatch.setattr("pitblu_core.install_cli.InstallApplication", lambda source_root: app)
+    assert main(["install", "--simulate"] if simulate else ["install"], source_root=tmp_path) == 0
+    assert ("Synthetic readings" in output.getvalue()) is simulate
+    assert sum(c[0] == "bluetoothctl" for c in runner.commands) == (0 if simulate else 2)
     assert "http://127.0.0.1:8123/" in output.getvalue()
     assert ports == [8123]
     assert commands == [
@@ -282,3 +289,45 @@ def test_noninteractive_guided_mode_explains_subcommands(tmp_path: Path) -> None
 
     assert app.guided() == 2
     assert "check, install, or upgrade" in output.getvalue()
+
+
+@pytest.mark.parametrize("simulate", [False, True])
+def test_check_entry_point_without_power(monkeypatch: Any, simulate: bool) -> None:
+    runner = FakeRunner(
+        [*_dependency_responses(), CommandResult(0, "Powered: no\nPowerState: off-blocked")]
+    )
+    monkeypatch.setattr("pitblu_core.install_cli.platform_checks", lambda: [])
+    monkeypatch.setattr("pitblu_core.install_cli.CommandRunner", lambda: runner)
+    assert main(["check", "--simulate"] if simulate else ["check"]) == (0 if simulate else 1)
+    assert any(c[0] == "bluetoothctl" for c in runner.commands) is not simulate
+
+
+def test_simulation_requires_explicit_fresh_selection() -> None:
+    parser = build_parser()
+    assert not parser.parse_args(["install"]).simulate
+    assert parser.parse_args(["install", "--simulate"]).simulate
+    for arguments in (["install", "--sim"], ["upgrade", "--simulate"]):
+        with pytest.raises(SystemExit):
+            parser.parse_args(arguments)
+
+
+def test_blocked_controller_stops_physical_install(tmp_path: Path, monkeypatch: Any) -> None:
+    deploy = tmp_path / "deploy"
+    deploy.mkdir()
+    (deploy / "manage.sh").touch()
+    terminal, output = _terminal([])
+    runner = FakeRunner(
+        [*_dependency_responses(), CommandResult(0, "Powered: no\nPowerState: off-blocked")]
+    )
+    monkeypatch.setattr("pitblu_core.install_cli.platform_checks", lambda: [])
+    app = InstallApplication(
+        source_root=tmp_path,
+        terminal=terminal,
+        command_runner=runner,  # type: ignore[arg-type]
+        foreground=lambda command: pytest.fail("unexpected deployment"),
+        deployment_root=tmp_path / "opt",
+        unit_path=tmp_path / "unit",
+        effective_uid=lambda: 1000,
+    )
+    assert app.deploy("install") == 1
+    assert "controller is not powered (blocked)" in output.getvalue()
