@@ -5,10 +5,9 @@ in the background and gives other software access to current probe readings,
 battery level and connection controls through REST, live SSE events and optional
 MQTT publishing.
 
-Use it when you need a local thermometer gateway. It has no dashboard, cooking
-workflow, alarms or temperature-history database. Those features belong in a
+It has no dashboard, cooking workflow, alarms or temperature-history database. Those features belong in a
 separate application, such as [pitblu-app](https://github.com/pitblu-project/pitblu-app).
-Only one thermometer can be connected at a time.
+
 
 **Administrator access uses a token by default.**  The current source also
 offers [local access without a token](docs/user-guide.md#administrator-access)
