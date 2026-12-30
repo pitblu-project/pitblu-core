@@ -4,6 +4,7 @@ from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 
 from pitblu_core.api import create_app
+from pitblu_core.auth import AdministratorTokens
 from pitblu_core.configuration import ConfigurationManager
 from pitblu_core.events import EventBus, EventType
 from pitblu_core.models import DeviceSnapshot, ProbeReading, TelemetrySource
@@ -153,6 +154,7 @@ def test_probe_expiry_invalidates_only_elapsed_channels() -> None:
 
 def test_battery_deadline_uses_polling_and_read_settings() -> None:
     store = AdministrativeStore()
+    AdministratorTokens(store).bootstrap()
     config = ConfigurationManager(
         store,
         environ={
