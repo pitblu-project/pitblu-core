@@ -16,6 +16,8 @@ from pydantic import ValidationError
 from pitblu_core.auth import AdministratorTokens, CredentialError
 from pitblu_core.configuration import ConfigurationManager, ModeError
 from pitblu_core.storage import AdministrativeStore
+from pitblu_core.system_checks import bluetooth_check
+from pitblu_core.terminal import ResultLevel
 
 
 class MissingConfiguration(ValueError):
@@ -120,6 +122,7 @@ def main() -> None:
             "validate",
             "runtime-port",
             "runtime-endpoint",
+            "upgrade-check",
         ),
     )
     parser.add_argument("database", type=Path)
@@ -151,11 +154,22 @@ def main() -> None:
         if not database.is_file():
             parser.error("validation requires an existing database")
         try:
-            with closing(AdministrativeStore(database)) as store:
+            checking = args.action == "upgrade-check"
+            if checking and not os.environ.get("PITBLU_CONFIG_FILE"):
+                raise MissingConfiguration
+            with closing(AdministrativeStore(database, read_only=checking)) as store:
                 configuration = startup_configuration(store, os.environ)
         except Exception as exc:
             raise SystemExit(startup_message(exc)) from None
-        if args.action == "runtime-endpoint":
+        if checking:
+            if configuration.config.simulation.enabled:
+                print("simulated")
+            else:
+                radio = bluetooth_check()
+                if radio.level != ResultLevel.PASS:
+                    raise SystemExit(f"Physical upgrade requires Bluetooth. {radio.detail}")
+                print("physical")
+        elif args.action == "runtime-endpoint":
             family = "6" if configuration.config.server.bind == "::1" else "4"
             print(f"{family} {configuration.config.server.port}")
         elif args.action == "runtime-port":

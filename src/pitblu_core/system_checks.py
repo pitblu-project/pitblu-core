@@ -145,15 +145,14 @@ def service_checks(
     """Check the installed service and local Bluetooth controller."""
 
     command = runner or CommandRunner()
-    checks: list[CheckResult] = []
+    return [service_check(command), bluetooth_check(command, simulate=simulate)]
+
+
+def service_check(command: CommandRunner) -> CheckResult:
     service = command.run(("systemctl", "is-active", "pitblu-core.service"))
     if service.returncode == 0 and service.stdout == "active":
-        checks.append(CheckResult(ResultLevel.PASS, "Service", "active"))
-    else:
-        checks.append(CheckResult(ResultLevel.FAIL, "Service", "not active"))
-
-    checks.append(bluetooth_check(command, simulate=simulate))
-    return checks
+        return CheckResult(ResultLevel.PASS, "Service", "active")
+    return CheckResult(ResultLevel.FAIL, "Service", "not active")
 
 
 def bluetooth_check(runner: CommandRunner | None = None, *, simulate: bool = False) -> CheckResult:

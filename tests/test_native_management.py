@@ -203,7 +203,7 @@ def test_native_simulator_install_and_upgrade(tmp_path: Path, mode: str) -> None
     assert native.secret.exists() == (mode == "token")
     for phase in ("fresh", "upgrade"):
         if phase == "upgrade":
-            native.run("upgrade")
+            assert "Synthetic readings" in native.run("guided-upgrade")
         assert native.config.read_bytes() == original
         assert native.config.stat().st_mode & 0o777 == 0o640
         with closing(AdministrativeStore(native.database)) as store:
@@ -216,3 +216,31 @@ def test_native_simulator_install_and_upgrade(tmp_path: Path, mode: str) -> None
             assert not config.mqtt.enabled
             if mode == "token":
                 assert AdministratorTokens(store).verify(native.secret.read_text().strip())
+
+
+@pytest.mark.parametrize(
+    "bad", ["missing", "invalid", "ambiguous", "unsafe", "missing-env", "denied"]
+)
+def test_guided_upgrade_fails_before_stop(tmp_path: Path, bad: str) -> None:
+    native = Native(tmp_path)
+    native.run("install", "token", "--simulate")
+    before = native.calls.read_text()
+    release = native.current.resolve()
+    if bad == "denied":
+        with (tmp_path / "stubs").open("a") as stub:
+            stub.write("\nsystemd-run() { return 1; }\n")
+    elif bad == "missing":
+        native.config.unlink()
+    elif bad == "missing-env":
+        native.config.with_name("environment").unlink()
+    else:
+        native.config.write_text(
+            {
+                "invalid": "simulation: {enabled: invalid-private-value}",
+                "ambiguous": "simulation: {enabled: true, enabled: false}",
+                "unsafe": "auth: {mode: none}\nserver: {bind: '0.0.0.0'}",
+            }[bad]
+        )
+    assert "invalid-private-value" not in native.run("guided-upgrade", success=False)
+    assert native.calls.read_text() == before
+    assert native.current.resolve() == release

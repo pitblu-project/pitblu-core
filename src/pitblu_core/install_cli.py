@@ -16,6 +16,7 @@ from pitblu_core.system_checks import (
     bluetooth_check,
     dependency_checks,
     platform_checks,
+    service_check,
     service_checks,
 )
 from pitblu_core.terminal import CheckResult, ResultLevel, Terminal
@@ -110,9 +111,11 @@ class InstallApplication:
         script = self._deployment_script()
         checks = platform_checks()
         dependencies, missing = dependency_checks(self._commands)
-        level = self.terminal.results(
-            [*checks, *dependencies, bluetooth_check(self._commands, simulate=simulate)]
-        )
+        # Only the managed process can determine the effective adapter on upgrade.
+        checks.extend(dependencies)
+        if action == "install":
+            checks.append(bluetooth_check(self._commands, simulate=simulate))
+        level = self.terminal.results(checks)
         if level is ResultLevel.FAIL:
             return 1
         if missing and not self._install_dependencies(missing):
@@ -153,7 +156,8 @@ class InstallApplication:
             "The next step uses sudo for the dedicated service account, protected application "
             "directories, versioned installation and systemd service."
         )
-        if self._foreground(("sudo", "bash", str(script), action, *options)) != 0:
+        operation = "guided-upgrade" if action == "upgrade" else action
+        if self._foreground(("sudo", "bash", str(script), operation, *options)) != 0:
             self.terminal.result(CheckResult(ResultLevel.FAIL, "Deployment", f"{action} failed"))
             return 1
         if (
@@ -167,7 +171,9 @@ class InstallApplication:
         port = self._installed_port()
         family = self._deployment_root / "current" / "api-family"
         ipv6 = family.is_file() and family.read_text().strip() == "6"
-        result = self._post_install_check(port=port, ipv6=ipv6, simulate=simulate)
+        result = self._post_install_check(
+            port=port, ipv6=ipv6, simulate=simulate, upgrade=action == "upgrade"
+        )
         if result == 0 and action == "install":
             host = "[::1]" if ipv6 else "127.0.0.1"
             self.terminal.write(f"Open http://{host}:{port}/ and choose Add thermometer.")
@@ -217,9 +223,15 @@ class InstallApplication:
             raise ApiError("The validated installation API port is invalid")
         return port
 
-    def _post_install_check(self, *, port: int, ipv6: bool, simulate: bool = False) -> int:
+    def _post_install_check(
+        self, *, port: int, ipv6: bool, simulate: bool = False, upgrade: bool = False
+    ) -> int:
         self.terminal.heading("Post-install checks")
-        checks = service_checks(self._commands, simulate=simulate)
+        checks = (
+            [service_check(self._commands)]
+            if upgrade
+            else service_checks(self._commands, simulate=simulate)
+        )
         version = self._commands.run(
             (
                 "/opt/pitblu-core/current/venv/bin/python",

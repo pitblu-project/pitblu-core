@@ -710,8 +710,10 @@ On a fresh installation, `pitblu-core-install install --simulate` sets
 `simulation.enabled` to true in the protected YAML. The flag applies only
 to installation and its matching preflight (`check --simulate`). The check
 alone saves nothing. The usual configuration precedence and authentication
-rules still apply. Upgrades preserve the configuration. The guided upgrade
-still checks physical Bluetooth readiness and can stop if it is blocked.
+rules still apply. Upgrades preserve the configuration.
+Guided upgrades use the managed startup settings, including environment
+and saved overrides. Only an effective simulator configuration skips the
+controller check. Physical mode requires a powered controller.
 
 The physical adapter supports Weber iGrill V202 and up to four probe channels.
 Do not assume another iGrill model is compatible. Simulation is selectable but

@@ -7,6 +7,12 @@ fail() { printf '%s\n' "$*" >&2; exit 1; }
 [[ $(id -u) == 0 ]] || fail 'Run with sudo.'
 [[ $(uname -s) == Linux ]] || fail 'Linux is required.'
 action=${1:-}
+guided=false
+if [[ "$action" == guided-upgrade ]]; then
+    [[ $# == 1 ]] || fail 'Guided upgrade takes no options.'
+    guided=true
+    action=upgrade
+fi
 case "$action" in install|upgrade|backup|rollback|uninstall) ;; *) fail 'Use install, upgrade, backup, rollback BACKUP_DIRECTORY, or uninstall.' ;; esac
 app=/opt/pitblu-core
 config=/etc/pitblu-core
@@ -151,6 +157,30 @@ python3 -m venv "$release/venv"
 chmod -R a+rX "$release"
 install -m 0644 "$source_dir/deploy/pitblu-core.service" "$release/pitblu-core.service"
 install -m 0644 "$source_dir/deploy/manage.sh" "$release/manage.sh"
+# Use systemd itself to parse EnvironmentFile (never source it as shell code).
+# Match the service's fixed environment; the file overrides these defaults.
+managed_state() {
+    systemd-run --quiet --wait --pipe --collect \
+        --property=User=pitblu-core --property=Group=pitblu-core \
+        --property=SupplementaryGroups=bluetooth \
+        --property="WorkingDirectory=$state" \
+        --property="EnvironmentFile=-$config/environment" \
+        --setenv=PITBLU_MANAGED=true \
+        --setenv="PITBLU_CONFIG_FILE=$config/config.yaml" \
+        --setenv="PITBLU_DATABASE_PATH=$state/state.sqlite3" \
+        --setenv=PYTHONDONTWRITEBYTECODE=1 --setenv=PYTHONUNBUFFERED=1 \
+        "$release/venv/bin/pitblu-state" "$1" "$state/state.sqlite3"
+}
+
+if $guided; then
+    [[ -f "$config/config.yaml" && -f "$config/environment" && -f "$state/state.sqlite3" ]] || fail 'Missing managed configuration or state. Inspect before upgrading.'
+    adapter=$(managed_state upgrade-check) || fail 'Cannot verify managed adapter. Check protected settings and controller readiness.'
+    case "$adapter" in
+        simulated) printf 'Simulator selected. Synthetic readings only.\n' ;;
+        physical) printf 'Physical Bluetooth controller powered.\n' ;;
+        *) fail 'Cannot determine the installed adapter.' ;;
+    esac
+fi
 if [[ ! -e "$config/config.yaml" ]]; then
     install -o root -g pitblu-core -m 0640 "$source_dir/deploy/config.yaml" "$config/config.yaml"
     if [[ "$action" == install && ${3-} == --simulate ]]; then
@@ -179,18 +209,11 @@ else
         "$release/venv/bin/pitblu-state" provision "$state/state.sqlite3" "/root/pitblu-core-initial-token"
     fi
 fi
-# Use systemd itself to parse EnvironmentFile (never source it as shell code).
-# Match the service's fixed environment; the file overrides these defaults.
-endpoint=$(systemd-run --quiet --wait --pipe --collect \
-    --property=User=pitblu-core --property=Group=pitblu-core \
-    --property=SupplementaryGroups=bluetooth \
-    --property="WorkingDirectory=$state" \
-    --property="EnvironmentFile=-$config/environment" \
-    --setenv=PITBLU_MANAGED=true \
-    --setenv="PITBLU_CONFIG_FILE=$config/config.yaml" \
-    --setenv="PITBLU_DATABASE_PATH=$state/state.sqlite3" \
-    --setenv=PYTHONDONTWRITEBYTECODE=1 --setenv=PYTHONUNBUFFERED=1 \
-    "$release/venv/bin/pitblu-state" runtime-endpoint "$state/state.sqlite3")
+endpoint=$(managed_state runtime-endpoint)
+if $guided; then
+    verified=$(managed_state upgrade-check)
+    [[ "$verified" == "$adapter" ]] || fail 'Adapter changed during upgrade. Check protected settings before restarting.'
+fi
 [[ "$endpoint" =~ ^([46])\ ([0-9]{1,5})$ ]] || fail 'Invalid effective API endpoint.'
 family=${BASH_REMATCH[1]}
 port=${BASH_REMATCH[2]}

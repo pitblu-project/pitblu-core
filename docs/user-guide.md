@@ -306,6 +306,12 @@ instead of upgrading across identities.
    python3 ./pitblu-core-install upgrade
    ```
 
+   For a simulator installation from current source, use `check --simulate`
+   for the first command. Run `upgrade` without options. The guided installer
+   checks the protected configuration before stopping Core and verifies
+   the adapter again before switching releases. If the settings cannot be
+   read or physical Bluetooth is unavailable, correct the problem locally.
+
 3. Note the protected backup path printed by the installer. Keep it and the old
    release until verification is complete.
 4. Run `pitblu-core-config check` using the existing token and the configured

@@ -18,6 +18,7 @@ from pitblu_core.configuration import ConfigurationManager
 from pitblu_core.deployment import main, startup_configuration
 from pitblu_core.server import GracefulServer
 from pitblu_core.storage import AdministrativeStore
+from pitblu_core.system_checks import CommandResult
 
 
 @pytest.mark.parametrize(
@@ -394,3 +395,54 @@ def test_legacy_yaml_requires_explicit_migration(tmp_path: Path) -> None:
         path.write_text("auth: {mode: token}")
         assert startup_configuration(store, env).config.auth.mode == "token"
         assert AdministratorTokens(store).verify(token)
+
+
+@pytest.mark.parametrize(
+    "radio", ["Powered: no\nPowerState: off-blocked", "missing", "Powered: yes"]
+)
+@pytest.mark.parametrize("layer", ["yaml", "environment", "persisted", "physical", "override-off"])
+def test_managed_upgrade_adapter(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    radio: str,
+    layer: str,
+) -> None:
+    path = tmp_path / "config.yaml"
+    db = tmp_path / "state.sqlite3"
+    enabled = layer in {"yaml", "override-off"}
+    path.write_text(f"simulation: {{enabled: {enabled}}}\nserver: {{port: 8100}}")
+    monkeypatch.setenv("PITBLU_CONFIG_FILE", str(path))
+    monkeypatch.setenv("PITBLU_DATABASE_PATH", str(db))
+    monkeypatch.setenv("PITBLU_MANAGED", "true")
+    if layer in {"environment", "persisted", "override-off"}:
+        monkeypatch.setenv(
+            "PITBLU_SIMULATION__ENABLED", "false" if layer == "persisted" else "true"
+        )
+    with closing(AdministrativeStore(db)) as store:
+        token = AdministratorTokens(store).bootstrap()
+        store.put_secret("mqtt.password", "private-value", "fixture")
+        if layer in {"persisted", "override-off"}:
+            ConfigurationManager(store, environ={}).update(
+                {"simulation.enabled": layer == "persisted"}, 1
+            )
+    before = db.read_bytes()
+    simulated = layer not in {"physical", "override-off"}
+
+    def probe(*args: object, **kwargs: object) -> CommandResult:
+        assert not simulated
+        return CommandResult(127 if radio == "missing" else 0, radio)
+
+    monkeypatch.setattr("pitblu_core.system_checks.CommandRunner.run", probe)
+    monkeypatch.setattr(sys, "argv", ["pitblu-state", "upgrade-check", str(db)])
+    if not simulated and radio != "Powered: yes":
+        with pytest.raises(SystemExit, match="Physical upgrade requires Bluetooth"):
+            main()
+        assert capsys.readouterr().out == ""
+    else:
+        main()
+        assert capsys.readouterr().out == ("simulated" if simulated else "physical") + "\n"
+    assert db.read_bytes() == before
+    with closing(AdministrativeStore(db, read_only=True)) as store:
+        assert AdministratorTokens(store).verify(token)
+        assert store.get_secret("mqtt.password") == "private-value"

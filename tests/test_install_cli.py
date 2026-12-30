@@ -331,3 +331,46 @@ def test_blocked_controller_stops_physical_install(tmp_path: Path, monkeypatch: 
     )
     assert app.deploy("install") == 1
     assert "controller is not powered (blocked)" in output.getvalue()
+
+
+@pytest.mark.parametrize("exit_status", [0, 1])
+def test_guided_upgrade_uses_managed_check(
+    tmp_path: Path, monkeypatch: Any, exit_status: int
+) -> None:
+    script = tmp_path / "deploy/manage.sh"
+    script.parent.mkdir()
+    script.touch()
+    current = tmp_path / "opt/current"
+    current.mkdir(parents=True)
+    (current / "api-port").write_text("8123")
+    terminal, _ = _terminal(["n"])
+    runner = FakeRunner(
+        [*_dependency_responses(), CommandResult(0, "active"), CommandResult(0, "fixture")]
+    )
+    commands: list[tuple[str, ...]] = []
+
+    def foreground(args: Sequence[str]) -> int:
+        commands.append(tuple(args))
+        return exit_status
+
+    def client(*, port: int, ipv6: bool) -> Any:
+        assert port == 8123 and not ipv6
+        return type(
+            "Client", (), {"wait_for_health": lambda self: ApiResponse(200, {"status": "ok"})}
+        )()
+
+    monkeypatch.setattr("pitblu_core.install_cli.platform_checks", lambda: [])
+    monkeypatch.setattr("pitblu_core.install_cli.ApiClient", client)
+    app = InstallApplication(
+        source_root=tmp_path,
+        terminal=terminal,
+        command_runner=runner,  # type: ignore[arg-type]
+        foreground=foreground,
+        deployment_root=tmp_path / "opt",
+        effective_uid=lambda: 1000,
+    )
+    monkeypatch.setattr("pitblu_core.install_cli.InstallApplication", lambda source_root: app)
+    assert main(["upgrade"], source_root=tmp_path) == exit_status
+    assert commands == [("sudo", "bash", str(script), "guided-upgrade")]
+    assert not any(c[0] == "bluetoothctl" for c in runner.commands)
+    assert any(c[0] == "systemctl" for c in runner.commands) == (exit_status == 0)

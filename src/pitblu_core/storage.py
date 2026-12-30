@@ -13,12 +13,16 @@ from threading import RLock
 class AdministrativeStore:
     """Small transactional store that never contains telemetry history."""
 
-    def __init__(self, path: str | Path = ":memory:") -> None:
+    def __init__(self, path: str | Path = ":memory:", *, read_only: bool = False) -> None:
         self._lock = RLock()
-        self._connection = sqlite3.connect(str(path), check_same_thread=False)
+        target = Path(path).resolve().as_uri() + "?mode=ro" if read_only else str(path)
+        self._connection = sqlite3.connect(target, uri=read_only, check_same_thread=False)
         self._connection.row_factory = sqlite3.Row
         self._connection.execute("PRAGMA foreign_keys = ON")
-        self._initialise()
+        if read_only:
+            self._connection.execute("BEGIN")
+        else:
+            self._initialise()
 
     def _initialise(self) -> None:
         with self.transaction() as connection:
