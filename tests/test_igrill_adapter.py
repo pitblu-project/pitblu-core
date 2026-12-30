@@ -486,6 +486,14 @@ def test_failed_battery_reads_obey_cadence_and_reconnect_resets_attempt(
     success = run(subject.read_snapshot())
     assert success.battery_available and success.battery_percent == 59
     assert clients[0].battery_reads == 3
+    assert success.battery_observed_monotonic == 700
+    clients[0].battery_payload = bytes([101])
+    ticks = 1000
+    invalid = run(subject.read_snapshot())
+    assert not invalid.battery_available and invalid.battery_percent is None
+    assert invalid.battery_observed_at == success.battery_observed_at
+    assert invalid.battery_observed_monotonic == 700
+    assert clients[0].battery_reads == 4
 
     run(subject.disconnect())
     run(subject.connect(candidate))

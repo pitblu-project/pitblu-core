@@ -373,14 +373,33 @@ physical measurement range. Allow unknown future error codes.
 
 Battery objects contain `available`, `fresh`, nullable `percentage`, `observedAt`,
 `sequence` and `source`. An empty probe array or null battery means no snapshot
-yet. Battery acquisition follows `polling.battery_interval` after both success and
-failure; reconnect prompts a new attempt. Its observation time remains the battery
-read time. A cached success stays available while snapshots continue; a failed
-battery read or snapshot gap invalidates it. Do not expire it solely because its
-read timestamp is older than the probe stale threshold. Cached values are not
-republished as new acquisitions each cycle. Explicit disconnect invalidates current
-readings. Label any stored last-known values as historical and `source:"simulated"`
-as test data.
+yet.  Before the first successful V202 battery read, an unavailable battery
+reports the attempt time in `observedAt`.  After that, `observedAt` records the last
+successful battery read, even if the percentage stays the same on a new read.
+
+A Bluetooth connection tells you the link is up.  A healthy heartbeat tells you
+the thermometer replied recently.  Each probe has its own freshness deadline.
+Probe replies can keep the heartbeat healthy while the battery reading expires.
+
+The V202 checks the battery every 300 seconds by default.  It tries on the next
+eligible probe cycle after `polling.battery_interval`, including after a failure.
+Reconnecting prompts a new attempt.  After a failed or invalid battery read,
+a disconnect or expiry, Core needs a new successful battery read.
+
+The reading expires when its age reaches `polling.battery_interval` plus
+`polling.probe_interval` plus nine times `bluetooth.read_timeout` (350 seconds by
+default).  If the battery falls due just after the check, Core can still have
+four probes to read.  It then waits one polling interval and reads the battery
+and four probes before publishing the next snapshot.
+
+A gap of `polling.stale_after` between snapshots also makes the battery unavailable.
+When sampling resumes, Core can report a still valid cached reading as available
+again.  This change in availability preserves `observedAt` and the original expiry
+time.  Probe replies never extend the lifetime of a battery reading.
+
+While the battery is unavailable, REST returns `fresh: false`, `available: false` and `percentage: null`.
+SSE and MQTT report the same availability, percentage and observation time.
+Label stored last-known values as historical and `source:"simulated"` as test data.
 
 ## Sessions, sequences and time
 

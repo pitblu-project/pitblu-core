@@ -77,6 +77,7 @@ class DeviceSnapshot:
     successful_communication_at: datetime | None = None
     observed_monotonic: float | None = None
     successful_communication_monotonic: float | None = None
+    battery_observed_monotonic: float | None = None
 
     def __post_init__(self) -> None:
         numbers = [probe.number for probe in self.probes]
