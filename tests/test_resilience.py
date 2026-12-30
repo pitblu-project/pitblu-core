@@ -1,4 +1,5 @@
 import asyncio
+import json
 from collections.abc import Callable
 from dataclasses import replace
 from datetime import datetime, timedelta
@@ -14,9 +15,9 @@ from pitblu_core.api import create_app
 from pitblu_core.auth import AdministratorTokens
 from pitblu_core.configuration import ConfigurationManager
 from pitblu_core.connection import BackoffPolicy
-from pitblu_core.events import EventBus, EventType, TelemetryEvent
+from pitblu_core.events import EventBus, EventType, TelemetryEvent, event_json
 from pitblu_core.models import DeviceSnapshot, DiscoveredDevice, TelemetrySource, utc_now
-from pitblu_core.mqtt import MqttPublisher, MqttSettings
+from pitblu_core.mqtt import MqttPublisher, MqttSettings, mqtt_payload
 from pitblu_core.service import AdministrationService, StateConflictError, _safe_failure_detail
 from pitblu_core.storage import AdministrativeStore
 
@@ -305,14 +306,12 @@ def test_legacy_identity_is_not_guessed_from_name() -> None:
                 device_id, {"identity": None, "discovery_id": "old", "auto_reconnect": False}
             )
             service._candidates.clear()
-            operation = service.start_connection_operation(device_id, "connect")
+            with pytest.raises(StateConflictError):
+                service.start_connection_operation(device_id, "connect")
+            assert service._owner is None and not service.adapter.is_connected
+            scan = service.start_scan(1)
             await until(
-                lambda: service.operation(str(operation["operationId"]))["status"] == "failed"
-            )
-            assert not service.adapter.is_connected
-            disconnect = service.start_connection_operation(device_id, "disconnect")
-            await until(
-                lambda: service.operation(str(disconnect["operationId"]))["status"] == "succeeded"
+                lambda: service.operation(str(scan["operationId"]))["status"] == "succeeded"
             )
             service.patch_device(device_id, None, True, next(iter(service._candidates)))
             await command(service, device_id)
@@ -726,3 +725,114 @@ def test_automatic_recovery_succeeds_without_another_rest_command() -> None:
             store.close()
 
     asyncio.run(exercise())
+
+
+@pytest.mark.parametrize("physical", [False, True])
+def test_retained_registration_mode(physical: bool, tmp_path: Path) -> None:
+    class FixtureAdapter(SimulatedIGrillAdapter):
+        @property
+        def source(self) -> TelemetrySource:
+            return TelemetrySource.PHYSICAL if physical else TelemetrySource.SIMULATED
+
+    adapter = FixtureAdapter(clock=utc_now)
+    simulated = "simulated-igrill-v202"
+    if physical:
+        adapter._candidate = replace(
+            adapter._candidate, discovery_id="selected", _identity="physical-fixture", name="Test"
+        )
+    store = AdministrativeStore()
+    try:
+        for key, identity in [
+            ("inactive", simulated if physical else "physical-fixture"),
+            ("legacy", None),
+        ]:
+            store.save_device(
+                dict(
+                    device_id=key,
+                    discovery_id="old",
+                    identity=identity,
+                    name="Test",
+                    friendly_name=None,
+                    model="igrill-v202",
+                    auto_reconnect=key == "legacy",
+                    desired_state="connected",
+                    observed_state="polling",
+                    created_at=utc_now().isoformat(),
+                )
+            )
+        path = tmp_path / "mode.yaml"
+        path.write_text("auth: {mode: none}")
+        config = ConfigurationManager(store, yaml_path=path, environ={})
+        app = create_app(store=store, adapter=adapter, configuration=config)
+        service = app.state.service
+        root = "/api/v1/devices"
+        with TestClient(app, base_url="http://127.0.0.1", client=("127.0.0.1", 1234)) as api:
+
+            def complete(op: dict[str, Any]) -> None:
+                for _ in range(100):
+                    result = api.get("/api/v1/operations/" + op["operationId"]).json()
+                    if result["status"] == "succeeded":
+                        return
+                pytest.fail("Operation did not succeed")
+
+            assert len(api.get(root).json()) == 2
+            for key in ("inactive", "legacy"):
+                url = root + "/" + key
+                snap = api.get(url + "/snapshot").json()
+                device = snap["device"]
+                assert (
+                    device["observedState"] == "disconnected"
+                    and device["desiredState"] == "connected"
+                )
+                assert device["heartbeat"]["source"] is None and not device["heartbeat"]["fresh"]
+                assert not snap["probes"] and snap["battery"] is None
+                assert api.patch(url, json={"automaticReconnection": True}).status_code == 200
+                assert api.post(url + "/reconnect").status_code == 409
+                assert (
+                    service._owner is None
+                    and not service._recoveries
+                    and not service._polling_tasks
+                )
+            complete(api.post("/api/v1/scans", json={}).json())
+            selection = {"discoveryId": adapter._candidate.discovery_id}
+            original = store.device("inactive")
+            assert (
+                api.patch(
+                    root + "/inactive", json=selection | {"friendlyName": "changed"}
+                ).status_code
+                == 409
+            )
+            assert store.device("inactive") == original
+            created = api.post(root, json=selection | {"connect": True}).json()
+            complete(created["operation"])
+            active = created["device"]["deviceId"]
+            url = root + "/" + active
+            complete(api.post(url + "/reconnect").json())
+            assert api.get(url).json()["heartbeat"]["source"] == adapter.source.value
+            assert service._owner == active and adapter.is_connected
+        events = app.state.events.recent()
+        app = create_app(store=store, adapter=adapter, configuration=config)
+        service = app.state.service
+        with TestClient(app, base_url="http://127.0.0.1", client=("127.0.0.1", 1234)) as api:
+            assert service._owner == active
+            for _ in range(100):
+                heartbeat = api.get(url).json()["heartbeat"]
+                if heartbeat["fresh"]:
+                    break
+            assert heartbeat["fresh"] and heartbeat["source"] == adapter.source.value
+            assert api.delete(root + "/inactive").status_code == 204
+            assert service._owner == active and adapter.is_connected
+            assert api.delete(root + "/legacy").status_code == 204
+            assert api.delete(url).status_code == 204
+            assert service._owner is None
+        events += app.state.events.recent()
+        assert any(
+            e.type == EventType.THERMOMETER_HEARTBEAT and e.device_id == active for e in events
+        )
+        for event in events + app.state.events.retained_state():
+            for payload in (event_json(event), mqtt_payload(event)):
+                decoded = json.loads(payload)
+                assert decoded.get("deviceId") not in {"inactive", "legacy"}
+                assert decoded["source"] == adapter.source.value
+    finally:
+        store.close()

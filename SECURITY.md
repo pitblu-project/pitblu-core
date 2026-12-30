@@ -20,6 +20,42 @@ forward this listener.  Keep token mode for shared hosts and remote clients.
 Browser and Host checks are additional safeguards.  They cannot authenticate
 local software.  MQTT still needs its own broker permissions and TLS policy.
 
+## Browser administration
+
+Enable the HTTPS console only on a trusted private network.  Follow
+[browser setup](docs/getting-started.md#browser-setup) to verify the certificate
+over trusted SSH before entering credentials.  Do not expose it on the internet,
+through a proxy or via router port forwarding.  A private IP address alone
+does not establish trust.
+
+The console uses TLS 1.2 or later, a one-year self-signed certificate and
+a separate salted scrypt password verifier.  The privileged setup tool
+replaces the protected account file atomically.  Login allows a burst of
+five attempts and replenishes one every 12 seconds.  Only one password hash
+runs at a time.  Session keys stay in memory, are bound to the peer address
+and expire after 30 minutes.  Signing out revokes the session.  Reloading
+discards the browser copy.  A restart ends all sessions.
+
+The HTTPS listener checks Host, Origin, request method, Fetch Metadata and
+a restricted list of paths.  It accepts no API bearer token and sets no
+cookies.  The loopback API and its credential policy are independent.
+Without an HTTPS account, local browser access retains the API mode.
+Use [local recovery](docs/user-guide.md#console-recovery) for a lost password
+or certificate change.  Protect backups as carefully as the live account.
+
+Changing a password in the console terminates all sessions. The protected
+state database holds the replacement salted verifier for the current
+installation account. Privileged local recovery creates a new account
+identity. Restoring state or rolling back software may restore earlier
+credentials. Review access and rotate credentials after recovery.
+
+The native installer installs a polkit rule where supported. It matches the
+pitblu-core service account and system unit. It permits only restarting
+that unit and requesting an ordinary reboot through logind. It does not
+override inhibitors or authorise other units. Do not grant sudo or broaden
+system bus permissions to fix a denied action. Bluetooth power uses the
+existing Bluetooth group and never removes a radio block.
+
 ## Operating limits
 
 - The bearer-token holder is an administrator. Keep the token server-side in

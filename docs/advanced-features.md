@@ -28,6 +28,50 @@ request. A backend on another machine needs an explicitly configured trusted
 network connection and token authentication. Do not expose the gateway directly
 to the internet.
 
+## Local console transport
+
+The optional HTTPS listener serves the browser on one explicitly selected
+private IPv4 address and port (default 8443).  The installer creates one
+local account and a self-signed certificate.  See [browser setup](getting-started.md#browser-setup)
+for verification.  Only the sign-in page and its assets are public.
+`POST /admin/login` exchanges the console credentials for a temporary
+session key.  The browser sends it in a custom header and discards it on
+reload.  `POST /admin/logout` revokes it.  The HTTPS listener refuses API
+bearer credentials and exposes only the operations used by the console.
+
+The console uses `GET /admin/state` for service, radio and device snapshots
+and `GET /admin/settings` for running and saved intervals, listener details
+and a best-effort check of IPv4 and IPv6 defaults in the Linux main routing
+table. Policy rules may select another route for particular traffic. Equal
+metrics or multipath routes can leave the interface ambiguous. pitblu-core uses
+iproute2, optional iwgetid or iw and one ping per identified gateway on an active
+link. A missing reply means unknown.
+`PATCH /admin/settings` requires If-Match and accepts scan duration,
+probe interval and battery interval. The authenticated HTTPS console also
+accepts one confirmed Boolean switch at a time for MQTT, API access or
+simulation. Environment settings cannot be edited here. The service applies
+saved settings on restart. See the [controls](user-guide.md#advanced).
+
+With API access off, the API listener stays bound and serves only `/health`.
+Other requests, including readiness, generated documentation and event
+subscriptions, receive HTTP 403. Local administration clients also lose API
+access. The authenticated HTTPS console retains its restricted device and
+configuration operations. MQTT is independent. Enabling API access again
+retains the existing address, port, credentials and TOKEN or loopback-only
+NONE policy. No switch changes that policy.
+
+`POST /admin/control` is restricted to HTTPS sessions. Confirmation and the
+current console password are required for a password change, API token
+rotation, forced reconnect, Bluetooth power, service restart or host reboot.
+Treat HTTP 202 as acceptance only. Never log request bodies or token responses.
+
+The browser must use the exact numeric Host and port, same-origin Fetch
+Metadata and the X-PitBlu-Console header.  Writes require an exact Origin.
+The HTTPS listener accepts only private IPv4 peers.  Its stream test opens
+and closes a subscription without retaining a live feed.  The local browser
+on the API port is disabled while HTTPS is configured.  Applications should
+continue to use the separate REST API and SSE listener.
+
 ## REST authentication and API discovery
 
 `GET /health` is always unauthenticated and returns only `{"status":"ok"}`.
@@ -176,8 +220,15 @@ PATCH leaves the device unchanged. Changing `discoveryId` requires disconnection
 and a valid discovery selection; make this an explicit hardware-identity action.
 Disabling automatic reconnection cancels waiting retries. An attempt already
 running may finish and an established connection remains. Re-enabling it resumes
-eligible recovery. Startup recovery requires desired state `connected` and
-automatic reconnection enabled.
+eligible recovery. Startup recovery requires desired state `connected`,
+automatic reconnection enabled and an identity for the running adapter.
+
+Changing mode keeps registration IDs and desired states. REST still lists
+inactive registrations as disconnected, with no current readings or heartbeat
+source. They emit no live SSE or MQTT telemetry and cannot reserve the adapter.
+A connection request or a cross-mode identity change returns HTTP 409. For
+an older registration without an identity, scan and explicitly select a fresh
+`discoveryId` with PATCH before connecting. Names never determine the source.
 
 Explicit disconnect persists desired state `disconnected`, stops polling and
 cancels recovery. If physical release fails, the operation fails, the still-connected
@@ -359,16 +410,16 @@ Probe replies can keep the heartbeat healthy while the battery reading expires.
 The V202 checks the battery every 300 seconds by default.  It tries on the next
 eligible probe cycle after `polling.battery_interval`, including after a failure.
 Reconnecting prompts a new attempt.  After a failed or invalid battery read,
-a disconnect or expiry, Core needs a new successful battery read.
+a disconnect or expiry, pitblu-core needs a new successful battery read.
 
 The reading expires when its age reaches `polling.battery_interval` plus
 `polling.probe_interval` plus nine times `bluetooth.read_timeout` (350 seconds by
-default).  If the battery falls due just after the check, Core can still have
+default).  If the battery falls due just after the check, pitblu-core can still have
 four probes to read.  It then waits one polling interval and reads the battery
 and four probes before publishing the next snapshot.
 
 A gap of `polling.stale_after` between snapshots also makes the battery unavailable.
-When sampling resumes, Core can report a still valid cached reading as available
+When sampling resumes, pitblu-core can report a still valid cached reading as available
 again.  This change in availability preserves `observedAt` and the original expiry
 time.  Probe replies never extend the lifetime of a battery reading.
 
@@ -571,6 +622,7 @@ most N. Integer ranges include both endpoints.
 | Setting | Package default | Constraint and purpose |
 | --- | --- | --- |
 | `server.bind` | `127.0.0.1` | `127.0.0.1`, `::1` or `0.0.0.0`; non-loopback requires token mode.  |
+| `server.api_enabled` | true | Consumer REST and SSE switch. Change in the HTTPS console. Restart required. |
 | `server.port` | 8080 | Integer 1–65535. |
 | `server.cors_origins` | `[]` | Explicit browser-origin array; empty disables CORS. |
 | `auth.mode` | `token` | `token` or local-only `none`.  Read-only via REST.  |
@@ -681,7 +733,16 @@ honour the indicated delay.
 
 ## Integration boundaries
 
-The physical adapter supports Weber iGrill V202 and up to four probe channels.
+On a fresh installation, `pitblu-core-install install --simulate` sets
+`simulation.enabled` to true in the protected YAML. The flag applies only
+to installation and its matching preflight (`check --simulate`). The check
+alone saves nothing. The usual configuration precedence and authentication
+rules still apply. Upgrades preserve the configuration.
+Guided upgrades use the managed startup settings, including environment
+and saved overrides. Only an effective simulator configuration skips the
+controller check. Physical mode requires a powered controller.
+
+The physical adapter supports Weber® iGrill V202 and up to four probe channels.
 Do not assume another iGrill model is compatible. Simulation is selectable but
 its internal pattern/fault controls are test interfaces, not REST endpoints.
 Keep simulated data distinct from real hardware. The gateway has no durable

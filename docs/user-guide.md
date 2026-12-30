@@ -1,9 +1,90 @@
 # User Guide
 
 Use this guide after [Getting Started](getting-started.md). Run the commands on
-the Raspberry Pi, in a terminal or interactive SSH session. For application
+the Raspberry Pi®, in a terminal or interactive SSH session. For application
 development, API access and integration settings, see
 [Advanced Features](advanced-features.md).
+
+## Local console
+
+Open the HTTPS address from [browser setup](getting-started.md#browser-setup)
+and sign in with your console username and password.  Choose **Sign out** when
+finished.  Reloading clears your browser's session key.  Sign in again after
+30 minutes or a service restart.  Only the four most recent sessions can
+remain active.
+
+### Overview
+
+Check **Simulator · synthetic readings** or **Physical thermometer mode**
+before using the readings. **Test connection** refreshes the gateway and
+network details. The gateway shows the IPv4 default route, its interface
+and router, and the Wi-Fi name where available. A router may ignore ping.
+Unknown reachability does not establish an outage. Check **Advanced** for IPv6.
+
+Read the Bluetooth power state, link, last successful reply, probes and battery
+separately. A powered adapter need not be connected. A thermometer can reply
+with no probes fitted. A stale or missing result is not a current measurement.
+
+Each **Control** action requires your current console password and confirmation.
+
+- **Reconnect to Weber® iGrill** retries the selected registration. Check the
+  operation result and then the last reply. In simulator mode this uses the
+  simulated thermometer.
+- **Enable Bluetooth On RaspberryPi®** switches on an available, unblocked
+  adapter in physical mode. It cannot remove a radio block.
+- **Restart pitblu-core services** interrupts the gateway and applies **all**
+  pending changes. Check saved settings first.
+- **Reboot Raspberry Pi®** interrupts **every service on the computer**.
+  Save your work and check that other users can disconnect first.
+
+For a restart or reboot, leave the tab open. Sign in again when prompted.
+Verification needs a healthy service with a new invocation and, for a reboot,
+a new boot identifier. A service restart must leave the boot identifier
+unchanged. If verification times out after two minutes, check the gateway
+before retrying. Reloading the tab loses the check. These system actions
+need the managed service and local authorisation. If unavailable, use the
+[local checks](#check-everyday-operation) and [troubleshooting](#troubleshooting).
+
+### Thermometers
+
+Choose **Scan for thermometers**, select the right device by its identifier
+and optionally name the thermometer. Choose **Connect**. Only one connection
+can be active. Disconnect before scanning or switching. Rescan if a choice
+expires. When communication is healthy, choose **Finish and check overview**.
+
+Compare running and saved scan, probe and battery intervals. Choose **Save
+changes**, then restart pitblu-core to apply them. If someone else has saved
+changes, reload and check the current values before editing again.
+
+### Advanced
+
+Confirm a switch to save it. Compare **Running** and **Saved**, then use
+**Restart pitblu-core services** on **Overview** to apply changes. A service
+environment override can prevent editing.
+
+- **MQTT** controls publication independently of the API. Check the broker
+  and TLS setting before enabling it. Use `pitblu-core-config mqtt` to change
+  broker settings while the API is enabled. Check the broker state afterwards.
+- **API access** controls REST and server-sent events, including local tools.
+  Disabling it leaves the authenticated HTTPS console and `/health` available.
+  To use the tools again, turn access on here and restart. **Test event stream**
+  opens and closes a subscription when enabled. This checks access only.
+- **Simulator mode** uses synthetic temperatures and battery readings.
+  Integrations can receive this data. Turning it off requires powered,
+  unblocked Bluetooth. Check that a real thermometer is available and free
+  to connect first. Each mode retains its own registrations. The development
+  gateway `pitblu-dev` is restricted to simulation.
+- **Change administrator password** requires the current password. Enter a
+  different password of 15 to 128 characters twice. Confirm, then sign in
+  again. All console sessions end. For a lost password use
+  [console recovery](#console-recovery).
+- **Generate / rotate API token** appears only in TOKEN mode. Enter your
+  current console password and confirm. The old token stops working for new
+  requests immediately. Save the new token privately before choosing **Close
+  and clear**. Update all clients and reconnect existing streams. If you
+  lose the new token, rotate it again. NONE stays local and needs no token.
+
+For backups and recovery see [Restore or rebuild](#restore-or-rebuild).
 
 ## Check everyday operation
 
@@ -170,7 +251,56 @@ If the service reaches its restart limit, diagnose and fix the cause before
 resetting the limit.  For a lost token, follow [administrator recovery](#administrator-access).
 Never delete the database to reset authentication.
 
+## Console recovery
+
+To check the address and certificate fingerprint from a private SSH terminal, run
+
+```bash
+sudo /opt/pitblu-core/current/venv/bin/python -I -m pitblu_core.first_run show
+```
+
+If the page does not open, check the Pi still has that address, the service
+is running and your computer can reach the same private network.  A guest
+network may isolate devices.  Check the clock on both machines.  Never ignore
+an unexpected certificate change.
+
+An upgrade keeps the existing credentials and listener settings.  If HTTPS
+is off, you can choose to enable it.  Press Enter to leave it off.
+Without a configured HTTPS console, the current source retains the local console on the numeric loopback API address using
+the existing TOKEN or NONE mode.  Never forward that listener.
+
+To enable HTTPS after upgrading, finish an interrupted console setup, replace
+a forgotten password, renew the one-year certificate or change the address,
+[back up](#back-up) and choose a time when pitblu-core can be stopped.  Use these
+commands one at a time in your SSH terminal.
+
+```bash
+sudo systemctl stop pitblu-core
+sudo /opt/pitblu-core/current/venv/bin/python -I -m pitblu_core.first_run
+sudo systemctl start pitblu-core
+sudo /opt/pitblu-core/current/venv/bin/python -I -m pitblu_core.first_run check
+```
+
+Confirm replacement only if intended.  Enter the Pi's private IPv4 address,
+a free port, username and new password.  Check the new fingerprint before
+signing in.  If setup fails, the previous credentials remain until the new
+file is saved.  Start pitblu-core again and check the service.  On a fresh installation
+that has never started, use `sudo systemctl enable --now pitblu-core` in place
+of the start command to enable it at boot.
+
+The console uses OpenSSL and the protected file `/etc/pitblu-core/console.json`.
+The file contains a private key and a password verifier.  Keep backups private.
+A browser password change stores a replacement verifier in the protected
+state database. Restoring earlier state or returning to older software may
+restore a previous password. Verify access after recovery and replace the
+account locally if in doubt. An older release
+without HTTPS support cannot serve the console.  Changing the console account
+leaves the API token, MQTT credentials and registrations intact.
+
 ## Administrator access
+
+These settings apply to the API.  Changing API mode never removes the
+password requirement on the HTTPS console.
 
 The following options require the newer source.  The published v1.3.0 managed
 service requires a token.  Upgrade with the existing token before changing mode.
@@ -270,7 +400,8 @@ Schedule downtime outside a cook. This procedure applies to the managed
 different service or directory name, use [controlled recovery](#restore-or-rebuild)
 instead of upgrading across identities.
 
-1. Run `pitblu-core-config check`. Note the current version, communication and
+1. If API access is off, use Overview for steps 1 and 5. Otherwise run
+   `pitblu-core-config check`. Note the current version, communication and
    fresh probe-response count. Keep the administrator token available.
 2. [Download and verify the release](getting-started.md#download-the-release).
    Use a new setup directory if the previous download already exists. From the
@@ -281,9 +412,21 @@ instead of upgrading across identities.
    python3 ./pitblu-core-install upgrade
    ```
 
+   For a simulator installation from current source, use `check --simulate`
+   for the first command. Run `upgrade` without options. The guided installer
+   checks the protected configuration before stopping pitblu-core and verifies
+   the adapter again before switching releases. If the settings cannot be
+   read or physical Bluetooth is unavailable, correct the problem locally.
+
 3. Note the protected backup path printed by the installer. Keep it and the old
    release until verification is complete.
-4. Run `pitblu-core-config check` using the existing token and the configured
+4. If HTTPS is configured, the installer checks the console and prints the
+   address and certificate fingerprint.  Verify the fingerprint before
+   signing in.  If HTTPS is off, choose **Yes** to [set up browser access](getting-started.md#browser-setup)
+   and restart pitblu-core once more.  Press Enter to skip this.  The API mode and
+   adapter stay unchanged.  The terminal menu is available separately with
+   `pitblu-core-config`.
+5. Run `pitblu-core-config check` using the existing token and the configured
    port. Confirm the expected version, active service, recent communication,
    fresh probe-response count and battery. Check probe presence and physical temperatures against the
    iGrill through your client. If using MQTT, verify a new subscriber reading.

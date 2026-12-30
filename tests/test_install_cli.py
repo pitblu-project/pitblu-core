@@ -8,7 +8,7 @@ from typing import Any
 import pytest
 
 from pitblu_core.api_client import ApiError, ApiResponse
-from pitblu_core.install_cli import InstallApplication, build_parser, execute_foreground
+from pitblu_core.install_cli import InstallApplication, build_parser, execute_foreground, main
 from pitblu_core.system_checks import DEPENDENCIES, CommandResult
 from pitblu_core.terminal import CheckResult, ResultLevel, Terminal
 
@@ -82,23 +82,29 @@ def test_dependency_install_defaults_to_no(tmp_path: Path, monkeypatch: Any) -> 
     assert "No deployment changes were made" in output.getvalue()
 
 
+@pytest.mark.parametrize("simulate", [False, True])
 @pytest.mark.parametrize("answer", ["", "y", "n"])
+@pytest.mark.parametrize("web", [False, True])
 def test_fresh_install_delegates_fixed_commands_and_warns_about_one_time_token(
-    tmp_path: Path, monkeypatch: Any, answer: str
+    tmp_path: Path, monkeypatch: Any, answer: str, simulate: bool, web: bool
 ) -> None:
     deploy = tmp_path / "deploy"
     deploy.mkdir()
     script = deploy / "manage.sh"
     script.write_text("#!/bin/sh\n", encoding="utf-8")
-    terminal, output = _terminal([answer, "", "y"])
-    options = ("none",) if answer == "n" else ()
+    terminal, output = _terminal([answer, "y" if web else "", ""])
+    monkeypatch.setenv("SSH_CONNECTION", "10.1.2.4 2345 10.1.2.3 22")
+    options: tuple[str, ...] = ("none",) if answer == "n" else ()
+    if simulate:
+        options = ("none" if answer == "n" else "token", "--simulate")
+    radio = [] if simulate else [CommandResult(0, "Powered: yes")]
     commands: list[tuple[str, ...]] = []
     runner = FakeRunner(
         [
             *_dependency_responses(),
-            CommandResult(0, "Powered: yes"),
+            *radio,
             CommandResult(0, "active"),
-            CommandResult(0, "Powered: yes"),
+            *radio,
             CommandResult(0, "1.1.0"),
         ]
     )
@@ -133,12 +139,26 @@ def test_fresh_install_delegates_fixed_commands_and_warns_about_one_time_token(
         effective_uid=lambda: 1000,
     )
 
-    assert app.deploy("install") == 0
+    monkeypatch.setattr("pitblu_core.install_cli.InstallApplication", lambda source_root: app)
+    assert main(["install", "--simulate"] if simulate else ["install"], source_root=tmp_path) == 0
+    assert ("Synthetic readings" in output.getvalue()) is simulate
+    assert sum(c[0] == "bluetoothctl" for c in runner.commands) == (0 if simulate else 2)
+    assert "pitblu-core" in output.getvalue()
+    assert "setup code" not in output.getvalue()
+    assert "ssh -N" not in output.getvalue()
+    helper = (
+        "sudo",
+        "/opt/pitblu-core/current/venv/bin/python",
+        "-I",
+        "-m",
+        "pitblu_core.first_run",
+    )
     assert ports == [8123]
     assert commands == [
         ("sudo", "bash", str(script), "install", *options),
+        *([(*helper, "10.1.2.3")] if web else []),
         ("sudo", "systemctl", "enable", "--now", "pitblu-core.service"),
-        ("/usr/local/bin/pitblu-core-config", "--port", "8123"),
+        *([(*helper, "check")] if web else []),
     ]
     assert ("shown once" in output.getvalue()) == (answer != "n")
     assert ("secure password manager" in output.getvalue()) == (answer != "n")
@@ -200,7 +220,7 @@ def test_dependency_install_is_rechecked_before_deployment(
     deploy.mkdir()
     script = deploy / "manage.sh"
     script.write_text("#!/bin/sh\n", encoding="utf-8")
-    terminal, output = _terminal(["y", ""])
+    terminal, output = _terminal(["y", "", "n"])
     runner = FakeRunner(
         [
             *_dependency_responses(missing="bluez"),
@@ -278,3 +298,111 @@ def test_noninteractive_guided_mode_explains_subcommands(tmp_path: Path) -> None
 
     assert app.guided() == 2
     assert "check, install, or upgrade" in output.getvalue()
+
+
+@pytest.mark.parametrize("simulate", [False, True])
+def test_check_entry_point_without_power(monkeypatch: Any, simulate: bool) -> None:
+    runner = FakeRunner(
+        [*_dependency_responses(), CommandResult(0, "Powered: no\nPowerState: off-blocked")]
+    )
+    monkeypatch.setattr("pitblu_core.install_cli.platform_checks", lambda: [])
+    monkeypatch.setattr("pitblu_core.install_cli.CommandRunner", lambda: runner)
+    assert main(["check", "--simulate"] if simulate else ["check"]) == (0 if simulate else 1)
+    assert any(c[0] == "bluetoothctl" for c in runner.commands) is not simulate
+
+
+def test_simulation_requires_explicit_fresh_selection() -> None:
+    parser = build_parser()
+    assert not parser.parse_args(["install"]).simulate
+    assert parser.parse_args(["install", "--simulate"]).simulate
+    for arguments in (["install", "--sim"], ["upgrade", "--simulate"]):
+        with pytest.raises(SystemExit):
+            parser.parse_args(arguments)
+
+
+def test_blocked_controller_stops_physical_install(tmp_path: Path, monkeypatch: Any) -> None:
+    deploy = tmp_path / "deploy"
+    deploy.mkdir()
+    (deploy / "manage.sh").touch()
+    terminal, output = _terminal([])
+    runner = FakeRunner(
+        [*_dependency_responses(), CommandResult(0, "Powered: no\nPowerState: off-blocked")]
+    )
+    monkeypatch.setattr("pitblu_core.install_cli.platform_checks", lambda: [])
+    app = InstallApplication(
+        source_root=tmp_path,
+        terminal=terminal,
+        command_runner=runner,  # type: ignore[arg-type]
+        foreground=lambda command: pytest.fail("unexpected deployment"),
+        deployment_root=tmp_path / "opt",
+        unit_path=tmp_path / "unit",
+        effective_uid=lambda: 1000,
+    )
+    assert app.deploy("install") == 1
+    assert "controller is not powered (blocked)" in output.getvalue()
+
+
+@pytest.mark.parametrize("scenario", ["failed", "existing", "invalid", "skip", "enable", "cancel"])
+def test_guided_upgrade_uses_managed_check(tmp_path: Path, monkeypatch: Any, scenario: str) -> None:
+    script = tmp_path / "deploy/manage.sh"
+    script.parent.mkdir()
+    script.touch()
+    current = tmp_path / "opt/current"
+    current.mkdir(parents=True)
+    (current / "api-port").write_text("8123")
+    answers = {"skip": [""], "enable": ["y"], "cancel": ["y"]}
+    terminal, output = _terminal(answers.get(scenario, []))
+    monkeypatch.setenv("SSH_CONNECTION", "10.1.2.4 2345 10.1.2.3 22")
+    helper = (
+        "sudo",
+        "/opt/pitblu-core/current/venv/bin/python",
+        "-I",
+        "-m",
+        "pitblu_core.first_run",
+    )
+    runner = FakeRunner(
+        [*_dependency_responses(), *([CommandResult(0, "active"), CommandResult(0, "fixture")] * 2)]
+    )
+    commands: list[tuple[str, ...]] = []
+
+    def foreground(args: Sequence[str]) -> int:
+        commands.append(tuple(args))
+        if args[-1] == "guided-upgrade":
+            return int(scenario == "failed")
+        if args[-1] == "after-upgrade":
+            return {"existing": 0, "invalid": 1}.get(scenario, 10)
+        return int(scenario == "cancel")
+
+    def client(*, port: int, ipv6: bool) -> Any:
+        assert port == 8123 and not ipv6
+        return type(
+            "Client", (), {"wait_for_health": lambda self: ApiResponse(200, {"status": "ok"})}
+        )()
+
+    monkeypatch.setattr("pitblu_core.install_cli.platform_checks", lambda: [])
+    monkeypatch.setattr("pitblu_core.install_cli.ApiClient", client)
+    app = InstallApplication(
+        source_root=tmp_path,
+        terminal=terminal,
+        command_runner=runner,  # type: ignore[arg-type]
+        foreground=foreground,
+        deployment_root=tmp_path / "opt",
+        effective_uid=lambda: 1000,
+    )
+    monkeypatch.setattr("pitblu_core.install_cli.InstallApplication", lambda source_root: app)
+    assert main(["upgrade"], source_root=tmp_path) == int(
+        scenario in {"failed", "invalid", "cancel"}
+    )
+    expected: list[tuple[str, ...]] = [("sudo", "bash", str(script), "guided-upgrade")]
+    if scenario != "failed":
+        expected.append((*helper, "after-upgrade"))
+    if scenario in {"enable", "cancel"}:
+        expected.append((*helper, "10.1.2.3"))
+    if scenario == "enable":
+        expected.extend(
+            [("sudo", "systemctl", "restart", "pitblu-core.service"), (*helper, "check")]
+        )
+    assert commands == expected
+    assert ("pitblu-core-config --port 8123" in output.getvalue()) == (scenario == "skip")
+    assert not any(c[0] == "bluetoothctl" for c in runner.commands)
+    assert any(c[0] == "systemctl" for c in runner.commands) == (scenario != "failed")

@@ -220,7 +220,7 @@ class ConfigApplication:
         try:
             response, values = self._configuration(client)
             expose = self.terminal.confirm(
-                "Listen beyond this Raspberry Pi?",
+                "Listen beyond this Raspberry Pi®?",
                 default=values.get("server.bind") == "0.0.0.0",
             )
             local = "::1" if values.get("server.bind") == "::1" else "127.0.0.1"

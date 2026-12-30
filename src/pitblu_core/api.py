@@ -4,6 +4,7 @@ import asyncio
 import contextlib
 import os
 import re
+from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Annotated, Any, Literal
@@ -18,7 +19,7 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from starlette.types import Receive, Scope, Send
 
-from pitblu_core import __version__
+from pitblu_core import __version__, appliance, console
 from pitblu_core.adapters.base import DeviceAdapter
 from pitblu_core.adapters.igrill_v202 import BleakIGrillV202Adapter
 from pitblu_core.adapters.simulated import SimulatedIGrillAdapter
@@ -121,6 +122,8 @@ def create_app(
     database = store or AdministrativeStore()
     config = configuration or ConfigurationManager(database)
     startup = config.config.model_copy(deep=True)
+    if adapter is None and appliance.simulator_only() and not startup.simulation.enabled:
+        raise ConfigurationValueError("This gateway requires simulation")
     selected_adapter = adapter or (
         SimulatedIGrillAdapter(config.config.simulation.probe_count, clock=utc_now)
         if config.config.simulation.enabled
@@ -230,6 +233,8 @@ def create_app(
     app.state.service = service
     app.state.configuration = config
     app.state.tokens = tokens
+    app.state.database = database
+    app.state.startup = startup
     app.state.events = events
     app.state.mqtt = None
     app.add_middleware(RequestBounds, maximum_bytes=startup.security.maximum_body_bytes)
@@ -249,8 +254,30 @@ def create_app(
         request.state.correlation_id = (
             supplied if re.fullmatch(r"[A-Za-z0-9._-]{1,64}", supplied) else uuid4().hex
         )
-        if startup.auth.mode == "none" and not _local_request(request):
-            response: Response = _error(request, "local_only", "local client required", 403)
+        path = request.scope["path"]
+        browser = (
+            path in console.ASSETS
+            or path.startswith("/admin/")
+            or "x-pitblu-console" in request.headers
+        )
+        response: Response
+        web = request.scope.get("pitblu_web")
+        if (
+            not startup.server.api_enabled
+            and path != "/health"
+            and (not web or path == "/api/v1/events/stream")
+        ):
+            response = _error(request, "api_disabled", "Integration API disabled", 403)
+        elif web:
+            response = await call_next(request)
+        elif browser and getattr(app.state, "web_enabled", False):
+            response = _error(request, "https_required", "use the HTTPS console", 403)
+        elif browser and not console.admitted(request, startup.server.port):
+            response = _error(request, "local_only", "direct local browser required", 403)
+        elif path in console.ASSETS:
+            response = console.asset(path, startup.auth.mode)
+        elif not browser and startup.auth.mode == "none" and not _local_request(request):
+            response = _error(request, "local_only", "local client required", 403)
         else:
             response = await call_next(request)
         response.headers["x-correlation-id"] = request.state.correlation_id
@@ -302,7 +329,7 @@ def create_app(
         request: Request,
         authorization: Annotated[HTTPAuthorizationCredentials | None, Depends(credentials)],
     ) -> None:
-        if startup.auth.mode == "token":
+        if startup.auth.mode == "token" and not request.scope.get("pitblu_web"):
             if retry := authentication_limit.retry_after():
                 raise ThrottledError(retry)
             if authorization is None:
@@ -496,9 +523,16 @@ def create_app(
             async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
                 nonlocal sse_clients
                 try:
+                    if scope.get("pitblu_web"):
+                        self.body_iterator = probe()
                     await super().__call__(scope, receive, send)
                 finally:
                     sse_clients -= 1
+
+        async def probe() -> AsyncIterator[str]:
+            # The console only tests subscription. Never leave a web session streaming.
+            async with events.subscribe():
+                yield ": connected\n\n"
 
         return LimitedStream(
             events.stream(heartbeat=startup.polling.availability_heartbeat),
@@ -515,18 +549,42 @@ def create_app(
     async def config_schema(_auth: protected) -> dict[str, Any]:
         return config_response()
 
+    def guard_patch(values: dict[str, Any], *, web: bool = False) -> None:
+        if "server.api_enabled" in values and not web:
+            raise ConfigurationValueError("Change API access in the HTTPS console")
+        if (
+            "simulation.enabled" in values
+            and appliance.simulator_only()
+            and values["simulation.enabled"] is not True
+        ):
+            raise StateConflictError("This gateway requires simulation")
+
     @app.post("/api/v1/config/validate")
     async def validate_config(body: ConfigPatchRequest, _auth: protected) -> dict[str, bool]:
+        guard_patch(body.values)
         config.validate_patch(body.values)
         return {"valid": True}
 
     @app.patch("/api/v1/config")
     async def patch_config(
+        request: Request,
         body: ConfigPatchRequest,
         response: Response,
         _auth: protected,
         if_match: Annotated[str | None, Header(alias="If-Match")] = None,
     ) -> dict[str, Any]:
+        guard_patch(body.values, web=bool(request.scope.get("pitblu_web")))
+        if (
+            "simulation.enabled" in body.values
+            and startup.simulation.enabled
+            and not config.validate_patch(body.values).simulation.enabled
+            and (
+                appliance.simulator_only()
+                or not appliance.radio_clear()
+                or await appliance.powered() is not True
+            )
+        ):
+            raise StateConflictError("Physical Bluetooth unavailable or blocked")
         if if_match is None:
             raise StateConflictError("If-Match header required")
         try:
@@ -580,6 +638,76 @@ def create_app(
             raise StateConflictError("token rotation requires token mode")
         return {"token": tokens.rotate()}
 
+    @app.get("/admin/state", include_in_schema=False)
+    async def console_state(request: Request, _auth: protected) -> dict[str, Any]:
+        info = appliance.identity()
+        return {
+            "gateway": info
+            | {
+                "managed": appliance.managed(info),
+                "radioClear": not startup.simulation.enabled and appliance.radio_clear(),
+                "simulatorOnly": appliance.simulator_only(),
+            }
+            if request.scope.get("pitblu_web")
+            else {},
+            "apiEnabled": startup.server.api_enabled,
+            "service": await service_status(),
+            "bluetooth": await bluetooth(),
+            "server": {"bind": startup.server.bind, "port": startup.server.port},
+            "devices": [
+                service.snapshot(str(d["device_id"]))
+                for d in database.devices()
+                if service.matches_adapter(d)
+            ],
+        }
+
+    @app.get("/admin/settings", include_in_schema=False)
+    async def console_settings(request: Request, _auth: protected) -> dict[str, Any]:
+        web = bool(request.scope.get("pitblu_web"))
+        settings = config.describe()
+        settings["settings"] = {
+            key: settings["settings"][key]
+            | {"running": getattr(getattr(startup, key.split(".")[0]), key.split(".")[1])}
+            for key in (
+                *console.EDITABLE,
+                "server.bind",
+                "server.port",
+                *(console.SWITCHES if web else ()),
+            )
+        }
+        return settings | {
+            "network": await console.network() if web else [],
+            "broker": startup.mqtt.host if web else None,
+            "tls": startup.mqtt.tls,
+        }
+
+    @app.patch("/admin/settings", include_in_schema=False)
+    async def save_settings(
+        request: Request,
+        body: ConfigPatchRequest,
+        response: Response,
+        _auth: protected,
+        if_match: Annotated[str | None, Header(alias="If-Match")] = None,
+    ) -> dict[str, bool]:
+        fields = config.describe()["settings"]
+        web = bool(request.scope.get("pitblu_web"))
+        for key, value in body.values.items():
+            if key in console.SWITCHES and web:
+                if (
+                    type(value) is not bool
+                    or len(body.values) != 1
+                    or request.headers.getlist("x-pitblu-confirm") != [key]
+                ):
+                    raise ConfigurationValueError("Confirm one switch at a time")
+            elif key not in console.EDITABLE or type(value) not in (float, int):
+                raise ConfigurationValueError("unsupported console setting")
+            if fields[key]["source"] == "environment":
+                raise ConfigurationValueError("Managed by the environment")
+        if not body.values:
+            raise ConfigurationValueError("No settings supplied")
+        await patch_config(request, body, response, _auth, if_match)
+        return {"saved": True}
+
     return app
 
 
@@ -605,7 +733,12 @@ def run() -> None:
             proxy_headers=False,
             timeout_graceful_shutdown=15,
         )
-        GracefulServer(server_config, application.state.events).run()
+        server = GracefulServer(server_config, application.state.events)
+        if os.environ.get("PITBLU_MANAGED") == "true":
+            from pitblu_core.first_run import ACCOUNT
+
+            server.console_path = ACCOUNT
+        server.run()
     except Exception as exc:
         raise SystemExit(startup_message(exc)) from None
     finally:

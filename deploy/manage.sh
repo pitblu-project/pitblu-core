@@ -7,18 +7,37 @@ fail() { printf '%s\n' "$*" >&2; exit 1; }
 [[ $(id -u) == 0 ]] || fail 'Run with sudo.'
 [[ $(uname -s) == Linux ]] || fail 'Linux is required.'
 action=${1:-}
+guided=false
+if [[ "$action" == guided-upgrade ]]; then
+    [[ $# == 1 ]] || fail 'Guided upgrade takes no options.'
+    guided=true
+    action=upgrade
+fi
 case "$action" in install|upgrade|backup|rollback|uninstall) ;; *) fail 'Use install, upgrade, backup, rollback BACKUP_DIRECTORY, or uninstall.' ;; esac
 app=/opt/pitblu-core
 config=/etc/pitblu-core
 state=/var/lib/pitblu-core
 backups=/var/backups/pitblu-core
 unit=/etc/systemd/system/pitblu-core.service
+rule=/etc/polkit-1/rules.d/49-pitblu-core.rules
+# Only replace a rule owned by this deployment.
+if [[ "$action" != backup && ( -e "$rule" || -L "$rule" ) ]]; then
+    [[ -f "$rule" && ! -L "$rule" ]] && grep -q '^// pitblu-core managed console[.]' "$rule" || fail 'Unrelated console rule. Inspect before continuing.'
+fi
+sync_rule() {
+    local source=$1
+    if [[ -f "$source" && -d "${rule%/*}" ]]; then
+        install -o root -g root -m 0644 "$source" "$rule"
+    elif [[ -f "$rule" ]]; then
+        rm "$rule"
+    fi
+}
 install_launcher=/usr/local/bin/pitblu-core-install
 config_launcher=/usr/local/bin/pitblu-core-config
 for directory in "$app" "$app/releases" "$config" "$state" "$backups"; do
     [[ ! -L "$directory" ]] || fail "Refusing symlink directory: $directory"
 done
-for file in "$state/state.sqlite3" "$config/config.yaml" "$config/environment" "$unit"; do
+for file in "$state/state.sqlite3" "$config/config.yaml" "$config/environment" "$config/console.json" "$unit"; do
     [[ ! -L "$file" ]] || fail "Refusing symlink managed file: $file"
 done
 if [[ -e "$app/current" && ! -L "$app/current" ]]; then
@@ -83,6 +102,7 @@ restore() {
     install -o root -g pitblu-core -m 0640 "$source/config/config.yaml" "$config/config.yaml"
     install -o root -g pitblu-core -m 0640 "$source/config/environment" "$config/environment"
     install -o root -g root -m 0644 "$source/pitblu-core.service" "$unit"
+    sync_rule "$previous/49-pitblu-core.rules"
     ln -sfn "$previous" "$app/current"
     systemctl daemon-reload
 }
@@ -95,6 +115,7 @@ case "$action" in
         ;;
     uninstall)
         systemctl disable --now pitblu-core.service
+        sync_rule /dev/null
         remove_config_launcher
         if [[ -f "$unit" ]]; then
             mv "$unit" "$app/pitblu-core.service.disabled.$(date -u +%Y%m%dT%H%M%SZ)"
@@ -123,11 +144,12 @@ source_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)
 if [[ "$action" == install ]]; then
     [[ ! -e "$app/current" && ! -L "$app/current" && ! -e "$state/state.sqlite3" && ! -e "$unit" ]] || fail 'Existing deployment detected; use upgrade or restore it explicitly.'
     mode=${2-token}
+    [[ $# -le 2 || ( $# == 3 && "$3" == --simulate ) ]] || fail 'Unknown install option.'
     if [[ "$mode" == token && ! -t 1 ]]; then
         [[ ! -e /root/pitblu-core-initial-token && ! -L /root/pitblu-core-initial-token ]] || fail 'Secure the existing initial-token file before installing.'
     fi
     [[ "$mode" == token || "$mode" == none ]] || fail 'Choose token or none.'
-    [[ ! -e "$config/config.yaml" && ! -e "$config/environment" ]] || fail 'Existing configuration detected; inspect before installing.'
+    [[ ! -e "$config/config.yaml" && ! -e "$config/environment" && ! -e "$config/console.json" ]] || fail 'Existing configuration detected; inspect before installing.'
 else
     validate_release "$app/current" >/dev/null
 fi
@@ -149,9 +171,39 @@ python3 -m venv "$release/venv"
 # Virtualenvs remain at their original absolute path; only current changes.
 chmod -R a+rX "$release"
 install -m 0644 "$source_dir/deploy/pitblu-core.service" "$release/pitblu-core.service"
+install -m 0644 "$source_dir/deploy/49-pitblu-core.rules" "$release/49-pitblu-core.rules"
 install -m 0644 "$source_dir/deploy/manage.sh" "$release/manage.sh"
+# Use systemd itself to parse EnvironmentFile (never source it as shell code).
+# Match the service's fixed environment; the file overrides these defaults.
+managed_state() {
+    systemd-run --quiet --wait --pipe --collect \
+        --property=User=pitblu-core --property=Group=pitblu-core \
+        --property=SupplementaryGroups=bluetooth \
+        --property="WorkingDirectory=$state" \
+        --property="EnvironmentFile=-$config/environment" \
+        --setenv=PITBLU_MANAGED=true \
+        --setenv="PITBLU_CONFIG_FILE=$config/config.yaml" \
+        --setenv="PITBLU_DATABASE_PATH=$state/state.sqlite3" \
+        --setenv=PYTHONDONTWRITEBYTECODE=1 --setenv=PYTHONUNBUFFERED=1 \
+        "$release/venv/bin/pitblu-state" "$1" "$state/state.sqlite3"
+}
+
+if $guided; then
+    [[ -f "$config/config.yaml" && -f "$config/environment" && -f "$state/state.sqlite3" ]] || fail 'Missing managed configuration or state. Inspect before upgrading.'
+    adapter=$(managed_state upgrade-check) || fail 'Cannot verify managed adapter. Check protected settings and controller readiness.'
+    case "$adapter" in
+        simulated) printf 'Simulator selected. Synthetic readings only.\n' ;;
+        physical) printf 'Physical Bluetooth controller powered.\n' ;;
+        *) fail 'Cannot determine the installed adapter.' ;;
+    esac
+fi
 if [[ ! -e "$config/config.yaml" ]]; then
     install -o root -g pitblu-core -m 0640 "$source_dir/deploy/config.yaml" "$config/config.yaml"
+    if [[ "$action" == install && ${3-} == --simulate ]]; then
+        sed -i '/^simulation:$/,+1 s/^  enabled: false$/  enabled: true/' "$config/config.yaml"
+        grep -A1 '^simulation:$' "$config/config.yaml" | grep -qx '  enabled: true' || fail 'Cannot configure simulator.'
+        printf 'Simulator selected. All thermometer readings are synthetic.\n'
+    fi
 fi
 if [[ ! -e "$config/environment" ]]; then
     install -o root -g pitblu-core -m 0640 /dev/null "$config/environment"
@@ -173,18 +225,11 @@ else
         "$release/venv/bin/pitblu-state" provision "$state/state.sqlite3" "/root/pitblu-core-initial-token"
     fi
 fi
-# Use systemd itself to parse EnvironmentFile (never source it as shell code).
-# Match the service's fixed environment; the file overrides these defaults.
-endpoint=$(systemd-run --quiet --wait --pipe --collect \
-    --property=User=pitblu-core --property=Group=pitblu-core \
-    --property=SupplementaryGroups=bluetooth \
-    --property="WorkingDirectory=$state" \
-    --property="EnvironmentFile=-$config/environment" \
-    --setenv=PITBLU_MANAGED=true \
-    --setenv="PITBLU_CONFIG_FILE=$config/config.yaml" \
-    --setenv="PITBLU_DATABASE_PATH=$state/state.sqlite3" \
-    --setenv=PYTHONDONTWRITEBYTECODE=1 --setenv=PYTHONUNBUFFERED=1 \
-    "$release/venv/bin/pitblu-state" runtime-endpoint "$state/state.sqlite3")
+endpoint=$(managed_state runtime-endpoint)
+if $guided; then
+    verified=$(managed_state upgrade-check)
+    [[ "$verified" == "$adapter" ]] || fail 'Adapter changed during upgrade. Check protected settings before restarting.'
+fi
 [[ "$endpoint" =~ ^([46])\ ([0-9]{1,5})$ ]] || fail 'Invalid effective API endpoint.'
 family=${BASH_REMATCH[1]}
 port=${BASH_REMATCH[2]}
@@ -192,6 +237,7 @@ port=${BASH_REMATCH[2]}
 printf '%s\n' "$port" > "$release/api-port"
 printf '%s\n' "$family" > "$release/api-family"
 chmod 0644 "$release/api-port" "$release/api-family"
+sync_rule "$release/49-pitblu-core.rules"
 ln -sfn "$release" "$app/current"
 install_launcher_link "$install_launcher" "$app/current/venv/bin/pitblu-core-install"
 install_launcher_link "$config_launcher" "$app/current/venv/bin/pitblu-core-config"

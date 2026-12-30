@@ -30,6 +30,9 @@ DEPENDENCIES = (
     Dependency("passwd", "dedicated service account", "deployment"),
     Dependency("git", "GitHub source checkout and updates", "runtime/install"),
     Dependency("ca-certificates", "verified HTTPS connections", "runtime/install"),
+    Dependency("polkitd", "managed restart and reboot controls", "optional", required=False),
+    Dependency("iproute2", "interface and gateway details", "optional", required=False),
+    Dependency("iw", "Wi-Fi name where available", "optional", required=False),
     Dependency("curl", "optional manual HTTP checks", "optional", required=False),
     Dependency(
         "mosquitto-clients",
@@ -139,30 +142,39 @@ def platform_checks(
     return checks
 
 
-def service_checks(runner: CommandRunner | None = None) -> list[CheckResult]:
+def service_checks(
+    runner: CommandRunner | None = None, *, simulate: bool = False
+) -> list[CheckResult]:
     """Check the installed service and local Bluetooth controller."""
 
     command = runner or CommandRunner()
-    checks: list[CheckResult] = []
+    return [service_check(command), bluetooth_check(command, simulate=simulate)]
+
+
+def service_check(command: CommandRunner) -> CheckResult:
     service = command.run(("systemctl", "is-active", "pitblu-core.service"))
     if service.returncode == 0 and service.stdout == "active":
-        checks.append(CheckResult(ResultLevel.PASS, "Service", "active"))
-    else:
-        checks.append(CheckResult(ResultLevel.FAIL, "Service", "not active"))
-
-    checks.append(bluetooth_check(command))
-    return checks
+        return CheckResult(ResultLevel.PASS, "Service", "active")
+    return CheckResult(ResultLevel.FAIL, "Service", "not active")
 
 
-def bluetooth_check(runner: CommandRunner | None = None) -> CheckResult:
+def bluetooth_check(runner: CommandRunner | None = None, *, simulate: bool = False) -> CheckResult:
     """Check controller availability without exposing controller identifiers."""
 
+    if simulate:
+        return CheckResult(
+            ResultLevel.WARN,
+            "Simulator",
+            "Synthetic readings only. Bluetooth hardware not checked.",
+        )
     command = runner or CommandRunner()
     bluetooth = command.run(("bluetoothctl", "--timeout", "2", "show"), timeout=5)
     if bluetooth.returncode != 0:
         return CheckResult(ResultLevel.WARN, "Bluetooth", "controller status unavailable")
     if any(line.strip() == "Powered: yes" for line in bluetooth.stdout.splitlines()):
         return CheckResult(ResultLevel.PASS, "Bluetooth", "controller powered")
+    if "PowerState: off-blocked" in {line.strip() for line in bluetooth.stdout.splitlines()}:
+        return CheckResult(ResultLevel.FAIL, "Bluetooth", "controller is not powered (blocked)")
     return CheckResult(ResultLevel.FAIL, "Bluetooth", "controller is not powered")
 
 

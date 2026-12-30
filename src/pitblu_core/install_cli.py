@@ -9,12 +9,14 @@ from collections.abc import Callable, Sequence
 from pathlib import Path
 
 from pitblu_core.api_client import ApiClient, ApiError
+from pitblu_core.first_run import NO_CONSOLE, private
 from pitblu_core.system_checks import (
     CommandRunner,
     Dependency,
     bluetooth_check,
     dependency_checks,
     platform_checks,
+    service_check,
     service_checks,
 )
 from pitblu_core.terminal import CheckResult, ResultLevel, Terminal
@@ -57,11 +59,13 @@ class InstallApplication:
     def installed(self) -> bool:
         return (self._deployment_root / "current").exists() or self._unit_path.exists()
 
-    def check(self) -> int:
+    def check(self, *, simulate: bool = False) -> int:
         self.terminal.heading("pitblu-core installation check")
         checks = platform_checks()
         dependencies, _missing = dependency_checks(self._commands)
-        level = self.terminal.results([*checks, *dependencies, bluetooth_check(self._commands)])
+        level = self.terminal.results(
+            [*checks, *dependencies, bluetooth_check(self._commands, simulate=simulate)]
+        )
         return 1 if level is ResultLevel.FAIL else 0
 
     def guided(self) -> int:
@@ -79,7 +83,9 @@ class InstallApplication:
             return 0
         return self.deploy(action)
 
-    def deploy(self, action: str) -> int:
+    def deploy(self, action: str, *, simulate: bool = False) -> int:
+        if simulate and action != "install":
+            raise ValueError("simulation selection requires a fresh install")
         if action not in {"install", "upgrade"}:
             raise ValueError("unsupported deployment action")
         if not self.terminal.interactive:
@@ -102,10 +108,20 @@ class InstallApplication:
                 CheckResult(ResultLevel.FAIL, "Installer", f"use the {expected} command instead")
             )
             return 1
+        if action == "install":
+            self.terminal.write("  ___  _ _   ___ _")
+            self.terminal.write(r" | _ \(_) |_| _ ) |_  _")
+            self.terminal.write(r" |  _/ |  _| _ \ | || |")
+            self.terminal.write(r" |_| |_|\__|___/_|\_,_|")
+            self.terminal.write(" pitblu-core")
         script = self._deployment_script()
         checks = platform_checks()
         dependencies, missing = dependency_checks(self._commands)
-        level = self.terminal.results([*checks, *dependencies, bluetooth_check(self._commands)])
+        # Only the managed process can determine the effective adapter on upgrade.
+        checks.extend(dependencies)
+        if action == "install":
+            checks.append(bluetooth_check(self._commands, simulate=simulate))
+        level = self.terminal.results(checks)
         if level is ResultLevel.FAIL:
             return 1
         if missing and not self._install_dependencies(missing):
@@ -124,25 +140,54 @@ class InstallApplication:
                     )
                 )
                 return 1
+        web = False
         options: tuple[str, ...] = ()
         if action == "install":
-            self.terminal.heading("Administrator access")
+            self.terminal.heading("Integration access")
             self.terminal.write(
                 "Without a token, every local user and program can control the gateway. "
                 "This option only works on loopback."
             )
-            if self.terminal.confirm("Use an administrator token (recommended)?", default=True):
+            mode = (
+                "token"
+                if self.terminal.confirm(
+                    "Protect the local API with a token (recommended)?", default=True
+                )
+                else "none"
+            )
+            if mode == "token":
                 self.terminal.write(
-                    "The token will be shown once. Save it in a secure password manager."
+                    "The API token will be shown once. It is separate from your "
+                    "console password. Save it in a secure password manager."
                 )
             else:
                 options = ("none",)
+            web = self.terminal.confirm(
+                "Enable password sign-in over HTTPS on your trusted home network?"
+            )
+            if simulate:
+                options = (mode, "--simulate")
         self.terminal.write(
             "The next step uses sudo for the dedicated service account, protected application "
             "directories, versioned installation and systemd service."
         )
-        if self._foreground(("sudo", "bash", str(script), action, *options)) != 0:
+        operation = "guided-upgrade" if action == "upgrade" else action
+        if self._foreground(("sudo", "bash", str(script), operation, *options)) != 0:
             self.terminal.result(CheckResult(ResultLevel.FAIL, "Deployment", f"{action} failed"))
+            return 1
+        helper = (
+            "sudo",
+            "/opt/pitblu-core/current/venv/bin/python",
+            "-I",
+            "-m",
+            "pitblu_core.first_run",
+        )
+        connection = os.environ.get("SSH_CONNECTION", "").split()
+        hint = connection[2] if len(connection) == 4 and private(connection[2]) else ""
+        if web and self._foreground((*helper, hint)) != 0:
+            self.terminal.write(
+                "pitblu-core is installed. Follow the console recovery steps before starting it."
+            )
             return 1
         if (
             action == "install"
@@ -155,13 +200,36 @@ class InstallApplication:
         port = self._installed_port()
         family = self._deployment_root / "current" / "api-family"
         ipv6 = family.is_file() and family.read_text().strip() == "6"
-        result = self._post_install_check(port=port, ipv6=ipv6)
-        if result == 0 and self.terminal.confirm("Open guided configuration now?", default=True):
-            flags = ("--ipv6",) if ipv6 else ()
-            result = self._foreground(
-                ("/usr/local/bin/pitblu-core-config", *flags, "--port", str(port))
+        result = self._post_install_check(
+            port=port, ipv6=ipv6, simulate=simulate, upgrade=action == "upgrade"
+        )
+        if result:
+            return result
+        if action == "upgrade":
+            status = self._foreground((*helper, "after-upgrade"))
+            if status != NO_CONSOLE:
+                return status
+            self.terminal.write("Upgrade complete. The HTTPS console is off.")
+            web = self.terminal.confirm(
+                "Set up password access on your trusted home network and restart pitblu-core again?"
             )
-        return result
+            if web:
+                if self._foreground((*helper, hint)) != 0:
+                    self.terminal.write(
+                        "Console setup stopped. See Console recovery in the User Guide."
+                    )
+                    return 1
+                if self._foreground(("sudo", "systemctl", "restart", "pitblu-core.service")) != 0:
+                    self.terminal.write("Restart failed. Check the service before trying again.")
+                    return 1
+                if self._post_install_check(port=port, ipv6=ipv6, upgrade=True):
+                    return 1
+        if web:
+            return self._foreground((*helper, "check"))
+        self.terminal.write("To enable HTTPS later, see Console recovery in the User Guide.")
+        flags = "--ipv6 " if ipv6 else ""
+        self.terminal.write(f"Optional terminal menu: pitblu-core-config {flags}--port {port}")
+        return 0
 
     def _deployment_script(self) -> Path:
         if self.source_root is None:
@@ -201,9 +269,15 @@ class InstallApplication:
             raise ApiError("The validated installation API port is invalid")
         return port
 
-    def _post_install_check(self, *, port: int, ipv6: bool) -> int:
+    def _post_install_check(
+        self, *, port: int, ipv6: bool, simulate: bool = False, upgrade: bool = False
+    ) -> int:
         self.terminal.heading("Post-install checks")
-        checks = service_checks(self._commands)
+        checks = (
+            [service_check(self._commands)]
+            if upgrade
+            else service_checks(self._commands, simulate=simulate)
+        )
         version = self._commands.run(
             (
                 "/opt/pitblu-core/current/venv/bin/python",
@@ -232,8 +306,18 @@ class InstallApplication:
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="pitblu-core-install")
     subcommands = parser.add_subparsers(dest="command")
-    subcommands.add_parser("check", help="check host support and required dependencies")
-    subcommands.add_parser("install", help="perform a fresh native installation")
+    check = subcommands.add_parser(
+        "check", help="check host support and required dependencies", allow_abbrev=False
+    )
+    install = subcommands.add_parser(
+        "install", help="perform a fresh native installation", allow_abbrev=False
+    )
+    for command in (check, install):
+        command.add_argument(
+            "--simulate",
+            action="store_true",
+            help="use synthetic iGrill readings without a physical Bluetooth controller",
+        )
     subcommands.add_parser("upgrade", help="upgrade an existing native installation")
     return parser
 
@@ -245,8 +329,10 @@ def main(arguments: Sequence[str] | None = None, *, source_root: Path | None = N
         if args.command is None:
             return application.guided()
         if args.command == "check":
-            return application.check()
-        return application.deploy(args.command)
+            return application.check(simulate=args.simulate)
+        return application.deploy(
+            args.command, simulate=args.command == "install" and args.simulate
+        )
     except ApiError as exc:
         application.terminal.result(CheckResult(ResultLevel.FAIL, "Installer", str(exc)))
         return 1

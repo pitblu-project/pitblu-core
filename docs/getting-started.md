@@ -1,18 +1,18 @@
 # Getting Started
 
-Use this guide to install pitblu-core on a Raspberry Pi and register your Weber
+Use this guide to install pitblu-core on a Raspberry Pi® and register your Weber®
 iGrill V202. If it is already installed, use the [User Guide](user-guide.md) for
 daily checks or an [upgrade](user-guide.md#upgrade).
 
-pitblu-core runs in the background. It has no web or phone dashboard. It passes
+pitblu-core runs in the background. It passes
 readings to other software; the separate
 [pitblu-app](https://github.com/pitblu-project/pitblu-app) provides the application
 interface. Developers should start with [Advanced Features](advanced-features.md).
 
 ## What you need
 
-- A Raspberry Pi with Bluetooth, reliable power and a 64-bit operating system.
-  The supported installation target is Raspberry Pi OS Trixie or Debian 13 on
+- A Raspberry Pi® with Bluetooth, reliable power and a 64-bit operating system.
+  The supported installation target is Raspberry Pi® OS Trixie or Debian 13 on
   `aarch64`/`arm64`. Other Debian-like systems receive a warning; other
   architectures are rejected by the installer.
 - Python 3.11, 3.12 or 3.13. The installer checks this before making changes.
@@ -20,7 +20,7 @@ interface. Developers should start with [Advanced Features](advanced-features.md
   `sudo` for system changes.
 - Internet access to GitHub, Debian package repositories and the Python package
   index during installation. Dependencies are not bundled for offline use.
-- A Weber iGrill V202 and suitable probes, within Bluetooth range. Only one
+- A Weber® iGrill V202 and suitable probes, within Bluetooth range. Only one
   thermometer can be connected to pitblu-core at a time.
 
 The installer checks required packages and offers to install missing ones. These
@@ -34,7 +34,7 @@ does not install or configure Mosquitto.
 
 ## Download the release
 
-These commands select v1.3.0. This version is a pre-release for Raspberry Pi
+These commands select v1.3.0. This version is a pre-release for Raspberry Pi®
 testing. Clean installation and rollback of its published package, a continuous
 24-hour four-probe soak and live MQTT outage recovery remain unverified. A
 successful installation check does not establish those results.
@@ -76,36 +76,75 @@ python3 ./pitblu-core-install install
 
 The first command reports host, package and Bluetooth checks. Missing required
 packages are offered for installation by the second command. Read each warning;
-missing optional MQTT client tools do not prevent ordinary use.
+optional tools do not prevent ordinary use. For network details the console
+uses `iproute2` and, where available, `iw` or `iwgetid`. Restart and reboot
+controls need `polkitd` and the managed service rule. On a minimal system
+check these packages before installation if you need the controls.
+
+For a **fresh test installation from current source** without a physical
+thermometer, use these commands instead of the two above. The published
+v1.3.0 archive does not support this option.
+
+```bash
+python3 ./pitblu-core-install check --simulate
+python3 ./pitblu-core-install install --simulate
+```
+
+Both commands skip the Bluetooth controller check. The simulator warning is
+expected. BlueZ and the usual system packages are still required. Follow
+the same browser setup below and accept token protection. When pitblu-core starts, check
+that Overview shows **Simulator · synthetic readings** before scanning. Select **Simulated iGrill
+V202**. All readings are synthetic. A normal install never switches to the
+simulator automatically.
 
 The installer asks for `sudo` when needed. It creates a dedicated service account,
 protected configuration and state, and a versioned Python environment. It does
 not overwrite an existing installation; use **upgrade** for that.
 
-The published v1.3.0 archive always uses a token.  When installing from
-the newer source, press **Enter** to accept the recommended token.  Choose
-**No** only on a trusted, single-user Pi.  This gives every local program full
-control, keeps the API on loopback and skips token generation and prompts.
-Check the mode with `pitblu-core-config check` after starting the service.
+### Browser setup
 
-**Save the administrator token in a password manager when it appears.** It is
-shown once and cannot be displayed again. Keep it private, like a password.
-Do not redirect the installation output into a log.
+Use the current source for this option.  Run the installer in a private SSH
+session from a trusted computer on your home network.  You need a modern
+browser on that computer.  Raspberry Pi® OS Lite needs no desktop.
 
-Answer **Yes** to **Enable and start pitblu-core now?** to run the service now
-and after a reboot. The local API, which is how software talks to the gateway,
-listens at `127.0.0.1:8080` by default. This address is accessible only on the Pi.
-Post-install checks should show the service active, the installed version and a
-healthy local API.
+1. Keep token protection for the local API.  The API token is for
+   integrations and local tools.
+2. Answer **Yes** to enable HTTPS sign-in.  Enter your Pi account password
+   when sudo asks.  Save the API token shown once in a password manager.
+   Check the suggested private IPv4 address matches the Pi
+   you connected to.  If there is no suggestion, use its home network address.
+   Accept port `8443` unless it is already in use.
+3. Choose an administrator username and enter a new console password twice.
+   Use at least 15 characters.  Nothing appears as you type the password.
+4. Answer **Yes** to enable and start pitblu-core.  Once the checks pass, open the
+   **Console address** printed in the terminal on your computer.
+5. pitblu-core creates its own certificate.  At the browser warning, view the
+   certificate details and compare **every pair** of the SHA-256 fingerprint
+   with the one in your SSH terminal.  Only allow this specific certificate
+   for this address if they match.  If you cannot check it, the fingerprint
+   differs or the certificate has expired, stop.  See [console recovery](user-guide.md#console-recovery).
+6. Sign in with your new console username and password.  Choose **Add thermometer**.
+   This opens **Thermometers**. You can leave **Advanced** until later.
+
+Keep the Pi address stable with a router reservation where possible.  Do not
+forward the console port on your router.  The separate API stays on the Pi
+at `127.0.0.1:8080` by default.
 
 ## Register and connect the iGrill
 
-Turn on the iGrill and insert a probe. Close the Weber phone app and any other
-software that might connect to it. Keep the Pi away from heat and weather while
-maintaining a dependable Bluetooth signal.
+For a simulator installation, check that Overview says **Simulator · synthetic readings**.  Select
+**Scan for thermometers** and choose only **Simulated iGrill V202**.  All readings are
+synthetic.
 
-Accept **Open guided configuration now?**, then choose **Set up iGrill**. You
-can open the same workflow later:
+For a physical installation, turn on the iGrill and close competing Bluetooth
+apps.  Keep the Pi away from heat and weather within Bluetooth range.
+Choose **Scan for thermometers**.
+
+Give the thermometer a name if you wish and choose **Connect**.  Check the
+last reply, battery and probes.  A connected thermometer can have no probes
+fitted.  Once communication is healthy, choose **Finish and check overview**.
+
+To register from a terminal after installation, run:
 
 ```bash
 pitblu-core-config igrill

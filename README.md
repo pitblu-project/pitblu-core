@@ -1,24 +1,27 @@
 # pitblu-core
 
-pitblu-core connects a Raspberry Pi to a Weber iGrill V202 thermometer. It runs
+pitblu-core connects a Raspberry Pi® to a Weber® iGrill V202 thermometer. It runs
 in the background and gives other software access to current probe readings,
 battery level and connection controls through REST, live SSE events and optional
 MQTT publishing.
 
-It has no dashboard, cooking workflow, alarms or temperature-history database. Those features belong in a
+It has no cooking workflow, alarms or temperature-history database. Those features belong in a
 separate application, such as [pitblu-app](https://github.com/pitblu-project/pitblu-app).
 
+**Install over SSH and open [pitblu-core in your browser](docs/getting-started.md#browser-setup).**
+With the current source, you can enable HTTPS on a private address and choose
+a console username and password.  A headless Pi needs no desktop.  The
+published v1.3.0 archive does not include the console.
 
-**Administrator access uses a token by default.**  The current source also
-offers [local access without a token](docs/user-guide.md#administrator-access)
-on a trusted Pi.  Every local user and program then has administrator access.
-The published v1.3.0 installer still requires a token.
+The API uses a separate token by default.  [Local access without a token](docs/user-guide.md#administrator-access)
+gives every program on the Pi administrator access to the loopback API.
+The network console always requires a password. See the [User Guide](docs/user-guide.md#local-console) for Overview, Thermometers and Advanced.
 
 ## Start here
 
 | Your task | Guide |
 | --- | --- |
-| Install on a Raspberry Pi and connect an iGrill | [Getting Started](docs/getting-started.md) |
+| Install on a Raspberry Pi® and connect an iGrill | [Getting Started](docs/getting-started.md) |
 | Check readings, change settings, troubleshoot or recover an installation | [User Guide](docs/user-guide.md) |
 | Build a client or use REST, SSE, MQTT and advanced settings | [Advanced Features](docs/advanced-features.md) |
 | Maintain the software or add a device adapter | [Development](docs/development.md) and [Contributing](CONTRIBUTING.md) |

@@ -62,7 +62,7 @@ establish physical compatibility or reliability.
 ## Keep the gateway boundary clear
 
 pitblu-core owns discovery, connection and current thermometer readings. It has
-no cooking workflow, user interface, alerts or temperature-history database.
+a local administration console but no cooking workflow, alerts or temperature-history database.
 Those application concerns belong in the separate
 [pitblu-app repository](https://github.com/pitblu-project/pitblu-app).
 Clients use REST to read current state and SSE to follow changes.

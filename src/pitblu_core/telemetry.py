@@ -482,6 +482,18 @@ class TelemetryState:
             "staleAfterSeconds": self.heartbeat_stale_after.total_seconds(),
         }
 
+    def inactive_heartbeat(self) -> dict[str, object]:
+        """REST placeholder only. Never create an event stream for an inactive registration."""
+        return {
+            "status": "disconnected",
+            "lastSuccessfulCommunicationAt": None,
+            "fresh": False,
+            "staleAfterSeconds": self.heartbeat_stale_after.total_seconds(),
+            "sequence": 1,
+            "source": None,
+            "sessionId": self.events.session_id,
+        }
+
     def heartbeat(self, device_id: str, *, desired_state: str) -> dict[str, object]:
         heartbeat = self._heartbeats.get(device_id)
         if heartbeat is None:

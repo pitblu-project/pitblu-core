@@ -10,6 +10,7 @@ from pathlib import Path
 import pytest
 
 from pitblu_core.auth import AdministratorTokens
+from pitblu_core.deployment import startup_configuration
 from pitblu_core.storage import AdministrativeStore
 
 pytestmark = pytest.mark.skipif(sys.platform != "linux", reason="Linux native deployment harness")
@@ -66,7 +67,13 @@ class Native:
         source = Path(__file__).resolve().parents[1]
         shutil.copytree(source / "deploy", root / "deploy")
         shutil.copyfile(source / "pyproject.toml", root / "pyproject.toml")
-        for folder in ["root", "run/lock", "etc/systemd/system", "usr/local/bin"]:
+        for folder in [
+            "root",
+            "run/lock",
+            "etc/systemd/system",
+            "etc/polkit-1/rules.d",
+            "usr/local/bin",
+        ]:
             (root / folder).mkdir(parents=True)
         self.script = root / "deploy/manage.sh"
         script = self.script.read_text()
@@ -118,11 +125,16 @@ class Native:
 def test_native_install_upgrade_restore(tmp_path: Path, choice: tuple[str, ...]) -> None:
     native = Native(tmp_path)
     output = native.run("install", *choice)
+    policy = tmp_path / "etc/polkit-1/rules.d/49-pitblu-core.rules"
+    assert policy.read_bytes() == (native.current / "49-pitblu-core.rules").read_bytes()
+    assert 'subject.system_unit !== "pitblu-core.service"' in policy.read_text()
+    assert 'action.lookup("verb") === "restart"' in policy.read_text()
     first = native.current.resolve(strict=True)
     local = choice == ("none",)
     original = native.config.read_text()
     assert ("mode: none" if local else "mode: token") in original
     assert "bind: 127.0.0.1" in original
+    assert "simulation:\n  enabled: false" in original
     assert native.config.stat().st_mode & 0o777 == 0o640
     assert (first / "api-port").read_text().strip() == "8080"
     assert native.secret.exists() != local
@@ -148,6 +160,9 @@ def test_native_install_upgrade_restore(tmp_path: Path, choice: tuple[str, ...])
             )
         )
         record = store.auth_record()
+    web = native.config.with_name("console.json")
+    web.write_text("protected-console-fixture")
+    web.chmod(0o640)
     native.run("backup")
     (backup,) = native.backups.iterdir()
     assert backup.stat().st_mode & 0o777 == 0o700
@@ -155,6 +170,9 @@ def test_native_install_upgrade_restore(tmp_path: Path, choice: tuple[str, ...])
     native.config.write_text("auth: {mode: none}\nserver: {bind: '::1', port: 8091}")
     native.run("upgrade")
     second = native.current.resolve(strict=True)
+    assert web.read_text() == "protected-console-fixture"
+    assert web.stat().st_mode & 0o777 == 0o640
+    assert (backup / "config/console.json").read_text() == web.read_text()
     assert first != second
     assert (second / "api-family").read_text().strip() == "6"
     with closing(AdministrativeStore(native.database)) as store:
@@ -191,3 +209,73 @@ def test_interrupted_native_provisioning(tmp_path: Path) -> None:
     assert "mode: token" in native.config.read_text()
     with closing(AdministrativeStore(native.database)) as store:
         assert store.auth_record() is None
+
+
+@pytest.mark.parametrize("mode", ["token", "none"])
+def test_native_simulator_install_and_upgrade(tmp_path: Path, mode: str) -> None:
+    native = Native(tmp_path)
+    assert "Simulator selected" in native.run("install", mode, "--simulate")
+    original = native.config.read_bytes()
+    assert native.secret.exists() == (mode == "token")
+    for phase in ("fresh", "upgrade"):
+        if phase == "upgrade":
+            assert "Synthetic readings" in native.run("guided-upgrade")
+        assert native.config.read_bytes() == original
+        assert native.config.stat().st_mode & 0o777 == 0o640
+        with closing(AdministrativeStore(native.database)) as store:
+            config = startup_configuration(
+                store, {"PITBLU_CONFIG_FILE": str(native.config), "PITBLU_MANAGED": "true"}
+            ).config
+            assert config.simulation.enabled
+            assert config.auth.mode == mode
+            assert config.server.bind == "127.0.0.1" and config.server.port == 8080
+            assert not config.mqtt.enabled
+            if mode == "token":
+                assert AdministratorTokens(store).verify(native.secret.read_text().strip())
+
+
+@pytest.mark.parametrize(
+    "bad", ["missing", "invalid", "ambiguous", "unsafe", "missing-env", "denied"]
+)
+def test_guided_upgrade_fails_before_stop(tmp_path: Path, bad: str) -> None:
+    native = Native(tmp_path)
+    native.run("install", "token", "--simulate")
+    before = native.calls.read_text()
+    release = native.current.resolve()
+    if bad == "denied":
+        with (tmp_path / "stubs").open("a") as stub:
+            stub.write("\nsystemd-run() { return 1; }\n")
+    elif bad == "missing":
+        native.config.unlink()
+    elif bad == "missing-env":
+        native.config.with_name("environment").unlink()
+    else:
+        native.config.write_text(
+            {
+                "invalid": "simulation: {enabled: invalid-private-value}",
+                "ambiguous": "simulation: {enabled: true, enabled: false}",
+                "unsafe": "auth: {mode: none}\nserver: {bind: '0.0.0.0'}",
+            }[bad]
+        )
+    assert "invalid-private-value" not in native.run("guided-upgrade", success=False)
+    assert native.calls.read_text() == before
+    assert native.current.resolve() == release
+
+
+def test_refuse_orphan_console(tmp_path: Path) -> None:
+    native = Native(tmp_path)
+    native.config.parent.mkdir(parents=True, exist_ok=True)
+    existing = native.config.with_name("console.json")
+    existing.write_text("existing")
+    assert "Existing configuration" in native.run("install", "token", "--simulate", success=False)
+    assert existing.read_text() == "existing"
+    assert not native.current.exists()
+
+
+def test_custom_policy_is_preserved(tmp_path: Path) -> None:
+    native = Native(tmp_path)
+    policy = tmp_path / "etc/polkit-1/rules.d/49-pitblu-core.rules"
+    policy.write_text("unrelated policy")
+    assert "Unrelated console rule" in native.run("install", success=False)
+    assert not native.calls.exists()
+    assert policy.read_text() == "unrelated policy"
