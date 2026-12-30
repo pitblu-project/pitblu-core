@@ -9,7 +9,7 @@ from collections.abc import Callable, Sequence
 from pathlib import Path
 
 from pitblu_core.api_client import ApiClient, ApiError
-from pitblu_core.first_run import private
+from pitblu_core.first_run import NO_CONSOLE, private
 from pitblu_core.system_checks import (
     CommandRunner,
     Dependency,
@@ -182,14 +182,13 @@ class InstallApplication:
             "-m",
             "pitblu_core.first_run",
         )
-        if web:
-            connection = os.environ.get("SSH_CONNECTION", "").split()
-            hint = connection[2] if len(connection) == 4 and private(connection[2]) else ""
-            if self._foreground((*helper, hint)) != 0:
-                self.terminal.write(
-                    "Core is installed. Follow the console recovery steps before starting it."
-                )
-                return 1
+        connection = os.environ.get("SSH_CONNECTION", "").split()
+        hint = connection[2] if len(connection) == 4 and private(connection[2]) else ""
+        if web and self._foreground((*helper, hint)) != 0:
+            self.terminal.write(
+                "Core is installed. Follow the console recovery steps before starting it."
+            )
+            return 1
         if (
             action == "install"
             and self.terminal.confirm("Enable and start pitblu-core now?", default=True)
@@ -204,17 +203,33 @@ class InstallApplication:
         result = self._post_install_check(
             port=port, ipv6=ipv6, simulate=simulate, upgrade=action == "upgrade"
         )
-        if result == 0 and action == "install":
-            if web:
-                return self._foreground((*helper, "check"))
-            self.terminal.write("LAN access is off. Use pitblu-core-config locally.")
+        if result:
             return result
-        if result == 0 and self.terminal.confirm("Open guided configuration now?", default=True):
-            flags = ("--ipv6",) if ipv6 else ()
-            result = self._foreground(
-                ("/usr/local/bin/pitblu-core-config", *flags, "--port", str(port))
+        if action == "upgrade":
+            status = self._foreground((*helper, "after-upgrade"))
+            if status != NO_CONSOLE:
+                return status
+            self.terminal.write("Upgrade complete. The HTTPS console is off.")
+            web = self.terminal.confirm(
+                "Set up password access on your trusted home network and restart Core again?"
             )
-        return result
+            if web:
+                if self._foreground((*helper, hint)) != 0:
+                    self.terminal.write(
+                        "Console setup stopped. See Console recovery in the User Guide."
+                    )
+                    return 1
+                if self._foreground(("sudo", "systemctl", "restart", "pitblu-core.service")) != 0:
+                    self.terminal.write("Restart failed. Check the service before trying again.")
+                    return 1
+                if self._post_install_check(port=port, ipv6=ipv6, upgrade=True):
+                    return 1
+        if web:
+            return self._foreground((*helper, "check"))
+        self.terminal.write("To enable HTTPS later, see Console recovery in the User Guide.")
+        flags = "--ipv6 " if ipv6 else ""
+        self.terminal.write(f"Optional terminal menu: pitblu-core-config {flags}--port {port}")
+        return 0
 
     def _deployment_script(self) -> Path:
         if self.source_root is None:

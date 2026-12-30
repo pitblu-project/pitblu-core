@@ -20,6 +20,7 @@ from pathlib import Path
 
 from pitblu_core.terminal import Terminal
 
+NO_CONSOLE = 10
 ACCOUNT = Path("/etc/pitblu-core/console.json")
 API_PORT = Path("/opt/pitblu-core/current/api-port")
 OPENSSL = "/usr/bin/openssl"
@@ -155,7 +156,7 @@ def generate(address: str, port: int, username: str, password: str) -> Account:
         return account
 
 
-def save(account: Account, path: Path, group: int) -> None:
+def save(account: Account, path: Path, group: int, *, create_only: bool = False) -> None:
     if sys.platform == "win32":
         raise OSError("Managed installation requires Linux")
     # Publish the key, verifier and address as a single root-owned generation.
@@ -164,7 +165,11 @@ def save(account: Account, path: Path, group: int) -> None:
         new.write_text(json.dumps(asdict(account)), encoding="utf8")
         os.chown(new, 0, group)
         new.chmod(0o640)
-        new.replace(path)
+        if create_only:
+            # Never overwrite an account created since the upgrade check.
+            os.link(new, path)
+        else:
+            new.replace(path)
 
 
 def configure(terminal: Terminal, suggestion: str, api_port: int) -> Account:
@@ -226,6 +231,19 @@ def check(account: Account) -> None:
         connection.close()
 
 
+def finish(terminal: Terminal, *, upgrade: bool = False) -> int:
+    if upgrade:
+        try:
+            ACCOUNT.lstat()
+        except FileNotFoundError:
+            return NO_CONSOLE
+    account = Account.read(ACCOUNT)
+    check(account)
+    describe(account, terminal)
+    terminal.write("Open the address in your browser and sign in to check your thermometers.")
+    return 0
+
+
 def main() -> int:
     if sys.platform == "win32":
         return 1
@@ -234,12 +252,16 @@ def main() -> int:
     terminal = Terminal()
     if os.geteuid() != 0 or not terminal.interactive:
         return 1
-    if sys.argv[1:] in (["show"], ["check"]):
-        current = Account.read(ACCOUNT)
-        if sys.argv[1:] == ["check"]:
-            check(current)
-        describe(current, terminal)
+    if sys.argv[1:] in (["check"], ["after-upgrade"]):
+        return finish(terminal, upgrade=sys.argv[1] == "after-upgrade")
+    if sys.argv[1:] == ["show"]:
+        describe(Account.read(ACCOUNT), terminal)
         return 0
+    create_only = len(sys.argv) == 2
+    if create_only and sys.argv[1] and not private(sys.argv[1]):
+        return 1
+    if len(sys.argv) > 2 or (create_only and ACCOUNT.exists()):
+        return 1
     if ACCOUNT.exists() and not terminal.confirm(
         "Replace console credentials and certificate on restart?"
     ):
@@ -248,7 +270,7 @@ def main() -> int:
     terminal.write("Use a new password.  Keep it separate from your Pi password and API token.")
     port = int(API_PORT.read_text().strip())
     account = configure(terminal, sys.argv[1] if len(sys.argv) == 2 else "", port)
-    save(account, ACCOUNT, grp.getgrnam("pitblu-core").gr_gid)
+    save(account, ACCOUNT, grp.getgrnam("pitblu-core").gr_gid, create_only=create_only)
     if len(sys.argv) == 1:
         describe(account, terminal)
     return 0

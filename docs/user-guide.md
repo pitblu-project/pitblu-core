@@ -206,9 +206,9 @@ is running and your computer can reach the same private network.  A guest
 network may isolate devices.  Check the clock on both machines.  Never ignore
 an unexpected certificate change.
 
-An upgrade keeps the existing credentials and listener settings.  It never
-enables LAN access for you.  Without a configured HTTPS console, the current
-source retains the local console on the numeric loopback API address using
+An upgrade keeps the existing credentials and listener settings.  If HTTPS
+is off, you can choose to enable it.  Press Enter to leave it off.
+Without a configured HTTPS console, the current source retains the local console on the numeric loopback API address using
 the existing TOKEN or NONE mode.  Never forward that listener.
 
 To enable HTTPS after upgrading, finish an interrupted console setup, replace
@@ -358,7 +358,13 @@ instead of upgrading across identities.
 
 3. Note the protected backup path printed by the installer. Keep it and the old
    release until verification is complete.
-4. Run `pitblu-core-config check` using the existing token and the configured
+4. If HTTPS is configured, the installer checks the console and prints the
+   address and certificate fingerprint.  Verify the fingerprint before
+   signing in.  If HTTPS is off, choose **Yes** to [set up browser access](getting-started.md#browser-setup)
+   and restart Core once more.  Press Enter to skip this.  The API mode and
+   adapter stay unchanged.  The terminal menu is available separately with
+   `pitblu-core-config`.
+5. Run `pitblu-core-config check` using the existing token and the configured
    port. Confirm the expected version, active service, recent communication,
    fresh probe-response count and battery. Check probe presence and physical temperatures against the
    iGrill through your client. If using MQTT, verify a new subscriber reading.

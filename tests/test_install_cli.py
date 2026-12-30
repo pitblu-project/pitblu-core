@@ -342,25 +342,36 @@ def test_blocked_controller_stops_physical_install(tmp_path: Path, monkeypatch: 
     assert "controller is not powered (blocked)" in output.getvalue()
 
 
-@pytest.mark.parametrize("exit_status", [0, 1])
-def test_guided_upgrade_uses_managed_check(
-    tmp_path: Path, monkeypatch: Any, exit_status: int
-) -> None:
+@pytest.mark.parametrize("scenario", ["failed", "existing", "invalid", "skip", "enable", "cancel"])
+def test_guided_upgrade_uses_managed_check(tmp_path: Path, monkeypatch: Any, scenario: str) -> None:
     script = tmp_path / "deploy/manage.sh"
     script.parent.mkdir()
     script.touch()
     current = tmp_path / "opt/current"
     current.mkdir(parents=True)
     (current / "api-port").write_text("8123")
-    terminal, _ = _terminal(["n"])
+    answers = {"skip": [""], "enable": ["y"], "cancel": ["y"]}
+    terminal, output = _terminal(answers.get(scenario, []))
+    monkeypatch.setenv("SSH_CONNECTION", "10.1.2.4 2345 10.1.2.3 22")
+    helper = (
+        "sudo",
+        "/opt/pitblu-core/current/venv/bin/python",
+        "-I",
+        "-m",
+        "pitblu_core.first_run",
+    )
     runner = FakeRunner(
-        [*_dependency_responses(), CommandResult(0, "active"), CommandResult(0, "fixture")]
+        [*_dependency_responses(), *([CommandResult(0, "active"), CommandResult(0, "fixture")] * 2)]
     )
     commands: list[tuple[str, ...]] = []
 
     def foreground(args: Sequence[str]) -> int:
         commands.append(tuple(args))
-        return exit_status
+        if args[-1] == "guided-upgrade":
+            return int(scenario == "failed")
+        if args[-1] == "after-upgrade":
+            return {"existing": 0, "invalid": 1}.get(scenario, 10)
+        return int(scenario == "cancel")
 
     def client(*, port: int, ipv6: bool) -> Any:
         assert port == 8123 and not ipv6
@@ -379,7 +390,19 @@ def test_guided_upgrade_uses_managed_check(
         effective_uid=lambda: 1000,
     )
     monkeypatch.setattr("pitblu_core.install_cli.InstallApplication", lambda source_root: app)
-    assert main(["upgrade"], source_root=tmp_path) == exit_status
-    assert commands == [("sudo", "bash", str(script), "guided-upgrade")]
+    assert main(["upgrade"], source_root=tmp_path) == int(
+        scenario in {"failed", "invalid", "cancel"}
+    )
+    expected: list[tuple[str, ...]] = [("sudo", "bash", str(script), "guided-upgrade")]
+    if scenario != "failed":
+        expected.append((*helper, "after-upgrade"))
+    if scenario in {"enable", "cancel"}:
+        expected.append((*helper, "10.1.2.3"))
+    if scenario == "enable":
+        expected.extend(
+            [("sudo", "systemctl", "restart", "pitblu-core.service"), (*helper, "check")]
+        )
+    assert commands == expected
+    assert ("pitblu-core-config --port 8123" in output.getvalue()) == (scenario == "skip")
     assert not any(c[0] == "bluetoothctl" for c in runner.commands)
-    assert any(c[0] == "systemctl" for c in runner.commands) == (exit_status == 0)
+    assert any(c[0] == "systemctl" for c in runner.commands) == (scenario != "failed")

@@ -199,7 +199,17 @@ def test_live_tls(
                 async with asyncio.timeout(10):
                     while len(getattr(server, "servers", [])) < 2 and not task.done():
                         await asyncio.sleep(0.02)
-                await asyncio.to_thread(first_run.check, local)
+                screen = Screen()
+                monkeypatch.setattr(first_run, "ACCOUNT", path)
+                assert (
+                    await asyncio.to_thread(
+                        first_run.finish, Terminal(output_stream=screen), upgrade=True
+                    )
+                    == 0
+                )
+                assert f"https://127.0.0.1:{port}/" in screen.getvalue()
+                assert "sign in" in screen.getvalue()
+                assert SECRET not in screen.getvalue() and local.key not in screen.getvalue()
             finally:
                 server.should_exit = True
                 await task
@@ -242,6 +252,8 @@ def test_provision_and_recover(
     original = path.read_text()
     assert SECRET not in original
     assert path.stat().st_mode & 0o777 == 0o640
+    with pytest.raises(FileExistsError):
+        first_run.save(account, path, tmp_path.stat().st_gid, create_only=True)
     assert first_run.main() == 1 and path.read_text() == original
     replacement = first_run.generate(
         account.address, account.port, "changed", "updated test password"
@@ -251,3 +263,23 @@ def test_provision_and_recover(
     assert account.key not in screen.getvalue() and account.verifier not in screen.getvalue()
     assert "https://10.1.2.3:8443/" in screen.getvalue()
     assert json.loads(path.read_text())["username"] == "changed"
+
+
+def test_upgrade_missing_or_unverified_console(
+    account: first_run.Account, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = tmp_path / "console.json"
+    monkeypatch.setattr(first_run, "ACCOUNT", path)
+    screen = Screen()
+    terminal = Terminal(output_stream=screen)
+    assert first_run.finish(terminal, upgrade=True) == first_run.NO_CONSOLE
+    path.touch()
+    monkeypatch.setattr(first_run.Account, "read", classmethod(lambda cls, path: account))
+
+    def unavailable(current: first_run.Account) -> None:
+        raise OSError("connection refused")
+
+    monkeypatch.setattr(first_run, "check", unavailable)
+    with pytest.raises(OSError):
+        first_run.finish(terminal, upgrade=True)
+    assert not screen.getvalue()
