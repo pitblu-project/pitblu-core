@@ -78,6 +78,22 @@ The first command reports host, package and Bluetooth checks. Missing required
 packages are offered for installation by the second command. Read each warning;
 missing optional MQTT client tools do not prevent ordinary use.
 
+For a **fresh test installation from current source** without a physical
+thermometer, use these commands instead of the two above. The published
+v1.3.0 archive does not support this option.
+
+```bash
+python3 ./pitblu-core-install check --simulate
+python3 ./pitblu-core-install install --simulate
+```
+
+Both commands skip the Bluetooth controller check. The simulator warning is
+expected. BlueZ and the usual system packages are still required. Follow
+the same browser setup below and choose **TOKEN**. When Core starts, check
+that Overview shows **simulated** before scanning. Select **Simulated iGrill
+V202**. All readings are synthetic. A normal install never switches to the
+simulator automatically.
+
 The installer asks for `sudo` when needed. It creates a dedicated service account,
 protected configuration and state, and a versioned Python environment. It does
 not overwrite an existing installation; use **upgrade** for that.
