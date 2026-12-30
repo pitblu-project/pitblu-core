@@ -22,22 +22,26 @@ ASSETS = {
 EDITABLE = ("bluetooth.scan_duration", "polling.probe_interval", "polling.battery_interval")
 
 
-def admitted(request: Request, port: int) -> bool:
+def admitted(request: Request, port: int, *, https_host: str | None = None) -> bool:
     headers = request.headers
     peer = request.client
     host = headers.get("host", "")
     suffix = "" if port == 80 else f":{port}"
+    base = f"https://{https_host}" if https_host else f"http://{host}"
+    local = (
+        peer
+        and peer.host in {"127.0.0.1", "::1"}
+        and host in {f"127.0.0.1{suffix}", f"[::1]{suffix}"}
+    )
     if (
-        not peer
-        or peer.host not in {"127.0.0.1", "::1"}
+        not (host == https_host if https_host else local)
         or headers.getlist("host") != [host]
-        or host not in {f"127.0.0.1{suffix}", f"[::1]{suffix}"}
         or request.scope["query_string"]
-        or headers.getlist("referer") not in ([], [f"http://{host}/"])
-        or any(key in headers for key in ("forwarded", "x-forwarded-for", "x-forwarded-host"))
+        or headers.getlist("referer") not in ([], [base + "/"])
+        or any(key == "forwarded" or key.startswith("x-forwarded-") for key in headers)
     ):
         return False
-    origin = [f"http://{host}"]
+    origin = [base]
     if headers.getlist("origin") not in ([], origin):
         return False
     site = headers.getlist("sec-fetch-site")
@@ -52,6 +56,8 @@ def admitted(request: Request, port: int) -> bool:
         )
     if headers.getlist("origin") != origin:
         return False
+    if https_host and path in {"/admin/login", "/admin/logout"}:
+        return request.method == "POST"
     if request.method == "PATCH":
         return path == "/admin/settings"
     return request.method == "POST" and bool(

@@ -9,7 +9,7 @@ from collections.abc import Callable, Sequence
 from pathlib import Path
 
 from pitblu_core.api_client import ApiClient, ApiError
-from pitblu_core.first_run import choose_mode, show_tunnel
+from pitblu_core.first_run import private
 from pitblu_core.system_checks import (
     CommandRunner,
     Dependency,
@@ -108,6 +108,12 @@ class InstallApplication:
                 CheckResult(ResultLevel.FAIL, "Installer", f"use the {expected} command instead")
             )
             return 1
+        if action == "install":
+            self.terminal.write("  ___  _ _   ___ _")
+            self.terminal.write(r" | _ \(_) |_| _ ) |_  _")
+            self.terminal.write(r" |  _/ |  _| _ \ | || |")
+            self.terminal.write(r" |_| |_|\__|___/_|\_,_|")
+            self.terminal.write(" PitBlu Core")
         script = self._deployment_script()
         checks = platform_checks()
         dependencies, missing = dependency_checks(self._commands)
@@ -134,23 +140,31 @@ class InstallApplication:
                     )
                 )
                 return 1
-        mode = ""
+        web = False
         options: tuple[str, ...] = ()
         if action == "install":
-            self.terminal.heading("Administrator access")
+            self.terminal.heading("Integration access")
             self.terminal.write(
                 "Without a token, every local user and program can control the gateway. "
                 "This option only works on loopback."
             )
-            mode = choose_mode(self.terminal)
+            mode = (
+                "token"
+                if self.terminal.confirm(
+                    "Protect the local API with a token (recommended)?", default=True
+                )
+                else "none"
+            )
             if mode == "token":
                 self.terminal.write(
-                    "The token will be shown once. Save it in a secure password manager."
+                    "The API token will be shown once. It is separate from your "
+                    "console password. Save it in a secure password manager."
                 )
-            elif mode == "none":
-                options = ("none",)
             else:
-                raise ApiError("No valid setup choice.")
+                options = ("none",)
+            web = self.terminal.confirm(
+                "Enable password sign-in over HTTPS on your trusted home network?"
+            )
             if simulate:
                 options = (mode, "--simulate")
         self.terminal.write(
@@ -161,6 +175,21 @@ class InstallApplication:
         if self._foreground(("sudo", "bash", str(script), operation, *options)) != 0:
             self.terminal.result(CheckResult(ResultLevel.FAIL, "Deployment", f"{action} failed"))
             return 1
+        helper = (
+            "sudo",
+            "/opt/pitblu-core/current/venv/bin/python",
+            "-I",
+            "-m",
+            "pitblu_core.first_run",
+        )
+        if web:
+            connection = os.environ.get("SSH_CONNECTION", "").split()
+            hint = connection[2] if len(connection) == 4 and private(connection[2]) else ""
+            if self._foreground((*helper, hint)) != 0:
+                self.terminal.write(
+                    "Core is installed. Follow the console recovery steps before starting it."
+                )
+                return 1
         if (
             action == "install"
             and self.terminal.confirm("Enable and start pitblu-core now?", default=True)
@@ -176,18 +205,9 @@ class InstallApplication:
             port=port, ipv6=ipv6, simulate=simulate, upgrade=action == "upgrade"
         )
         if result == 0 and action == "install":
-            host = "[::1]" if ipv6 else "127.0.0.1"
-            endpoint = f"{host}:{port}"
-            self.terminal.write(f"Console address: http://{endpoint}/")
-            if mode == "token":
-                show_tunnel(self.terminal, endpoint)
-                self.terminal.write(
-                    "Sign in with your administrator token, then choose Add thermometer."
-                )
-            else:
-                self.terminal.write(
-                    "On the Pi only, choose Add thermometer. Never forward this port."
-                )
+            if web:
+                return self._foreground((*helper, "check"))
+            self.terminal.write("LAN access is off. Use pitblu-core-config locally.")
             return result
         if result == 0 and self.terminal.confirm("Open guided configuration now?", default=True):
             flags = ("--ipv6",) if ipv6 else ()

@@ -7,27 +7,11 @@ development, API access and integration settings, see
 
 ## Local console
 
-With the current source, open `http://127.0.0.1:8080/` on the Pi in a modern
-browser. Use the configured port and, for IPv6 loopback, `[::1]`. Check the
-service is running first. Sign out or reload to clear the token from the page.
-
-For a headless Pi in **TOKEN** mode, open a terminal on your trusted computer.
-Use your usual SSH destination and options. For the default port run
-
-```bash
-ssh -N -o ExitOnForwardFailure=yes -L 127.0.0.1:8080:127.0.0.1:8080 USER@PI
-```
-
-Keep both addresses and ports identical to the printed console address.
-If the port is busy or SSH fails, stop and resolve the conflict before
-opening the page. Once connected, open the console address on your computer,
-sign in with the administrator token and choose **Add thermometer**.
-Sign out and press Ctrl+C in the tunnel terminal when finished.
-Never tunnel a **NONE** console.
-
-In local mode, anyone using the Pi can open the console. Installation and
-authentication recovery still require the local tools. Upgrading leaves the
-chosen mode and listener unchanged.
+Open the HTTPS address from [browser setup](getting-started.md#browser-setup)
+and sign in with your console username and password.  Choose **Sign out** when
+finished.  Reloading clears your browser's session key.  Sign in again after
+30 minutes or a service restart.  Only the four most recent sessions can
+remain active.
 
 - **Overview** shows the last check. **Test connection** refreshes Core,
   the network and reported Bluetooth state. An unknown router response can
@@ -209,7 +193,53 @@ If the service reaches its restart limit, diagnose and fix the cause before
 resetting the limit.  For a lost token, follow [administrator recovery](#administrator-access).
 Never delete the database to reset authentication.
 
+## Console recovery
+
+To check the address and certificate fingerprint from a private SSH terminal, run
+
+```bash
+sudo /opt/pitblu-core/current/venv/bin/python -I -m pitblu_core.first_run show
+```
+
+If the page does not open, check the Pi still has that address, the service
+is running and your computer can reach the same private network.  A guest
+network may isolate devices.  Check the clock on both machines.  Never ignore
+an unexpected certificate change.
+
+An upgrade keeps the existing credentials and listener settings.  It never
+enables LAN access for you.  Without a configured HTTPS console, the current
+source retains the local console on the numeric loopback API address using
+the existing TOKEN or NONE mode.  Never forward that listener.
+
+To enable HTTPS after upgrading, finish an interrupted console setup, replace
+a forgotten password, renew the one-year certificate or change the address,
+[back up](#back-up) and choose a time when Core can be stopped.  Use these
+commands one at a time in your SSH terminal.
+
+```bash
+sudo systemctl stop pitblu-core
+sudo /opt/pitblu-core/current/venv/bin/python -I -m pitblu_core.first_run
+sudo systemctl start pitblu-core
+sudo /opt/pitblu-core/current/venv/bin/python -I -m pitblu_core.first_run check
+```
+
+Confirm replacement only if intended.  Enter the Pi's private IPv4 address,
+a free port, username and new password.  Check the new fingerprint before
+signing in.  If setup fails, the previous credentials remain until the new
+file is saved.  Start Core again and check the service.  On a fresh installation
+that has never started, use `sudo systemctl enable --now pitblu-core` in place
+of the start command to enable it at boot.
+
+The console uses OpenSSL and the protected file `/etc/pitblu-core/console.json`.
+The file contains a private key and a password verifier.  Keep backups private.
+Rollback leaves the current console credentials in place.  An older release
+without HTTPS support cannot serve the console.  Changing the console account
+leaves the API token, MQTT credentials and registrations intact.
+
 ## Administrator access
+
+These settings apply to the API.  Changing API mode never removes the
+password requirement on the HTTPS console.
 
 The following options require the newer source.  The published v1.3.0 managed
 service requires a token.  Upgrade with the existing token before changing mode.

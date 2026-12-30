@@ -1,6 +1,7 @@
 const $ = id => document.getElementById(id);
 const mode = document.documentElement.dataset.mode;
-let token = "", busy = false, version, online = false;
+const web = mode === "password";
+let session = "", token = "", busy = false, version, online = false;
 
 function add(parent, tag, text, style = "") {
     const el = document.createElement(tag);
@@ -31,20 +32,21 @@ async function request(path, method = "GET", data, headers = {}) {
         signal: AbortSignal.timeout(20000),
         headers: {
             "X-PitBlu-Console": "1",
+            ...(session && {"X-PitBlu-Session": session}),
             ...(token && {Authorization: "Bearer " + token}),
             ...(data && {"Content-Type": "application/json"}), ...headers
         },
         body: JSON.stringify(data)
     });
     if (response.status === 401) {
-        token = "";
+        token = session = "";
         online = false;
         $("login").hidden = false;
         $("panel").hidden = $("lock").hidden = true;
-        throw Error("Check the administrator token and try again.");
+        throw Error(web ? "Sign in again. Check your username and password." : "Check the administrator token and try again.");
     }
     if (!response.ok) throw Error(({
-        403: "Use the direct loopback address and configured port in a modern browser.",
+        403: "Use the exact address from the installer in a modern browser.",
         409: "State changed or the adapter is busy. Refresh before retrying.",
         422: "Check the range and format of each value.",
         429: "Too many requests. Wait a minute before retrying."
@@ -63,7 +65,7 @@ async function run(action, background = false) {
     }
     busy = true;
     const controls = background ? [] :
-        document.querySelectorAll("button:not(#lock):not(nav button), #fields input");
+        document.querySelectorAll("button:not(#lock):not(#finish):not(nav button), #fields input");
     controls.forEach(el => el.disabled = true);
     if (!background) $("message").textContent = "Checking…";
     try {
@@ -118,15 +120,24 @@ async function refresh() {
         throw error;
     }
     const {service, bluetooth, server, devices} = state;
+    const simulated = bluetooth.source === "simulated";
+    $("adapterHelp").hidden = simulated;
+    $("simHelp").hidden = !simulated;
+    $("welcome").hidden = devices.length !== 0;
+    $("access").textContent = (simulated ? "Simulator selected. All readings are synthetic. " : "") +
+        (service.authMode === "token" ? "Integrations use a separate API token. You can skip them." :
+            "Every program on the Pi can use the local API without a token.") +
+        " Optional connections are under Advanced.";
     const focused = $("devices").contains(document.activeElement) ? document.activeElement.id : "";
     $("summary").replaceChildren();
     $("devices").replaceChildren();
     const core = card($("summary"), "PitBlu Core " + service.version);
     const ready = service.status === "ok";
     add(core, "p", ready ? "Service ready" : "Service degraded", ready ? "good" : "warn");
-    add(core, "p", server.bind + " · port " + server.port);
-    add(core, "p", server.bind === "0.0.0.0" ? "All IPv4 interfaces" : "Loopback only");
-    add(core, "p", "Access · " + service.authMode.toUpperCase());
+    if (web) add(core, "p", "Console " + location.origin);
+    add(core, "p", "API " + server.bind + " · port " + server.port);
+    add(core, "p", server.bind === "0.0.0.0" ? "All IPv4 interfaces" : "API on this Pi only");
+    add(core, "p", "API access · " + service.authMode.toUpperCase());
     add(core, "p", "Checked · " + new Date(service.time).toLocaleTimeString());
     const radio = card($("summary"), "Bluetooth · " + bluetooth.source);
     add(radio, "p", bluetooth.connected ? "Link connected" : "No active link",
@@ -134,7 +145,8 @@ async function refresh() {
     add(radio, "p", bluetooth.available == null ? "Radio status unknown" :
         bluetooth.available ? "Radio available" : "Radio unavailable");
     $("mqtt").textContent = "Broker · " + service.mqtt.state;
-    if (!devices.length) card($("summary"), "Add your first iGrill");
+    $("finish").disabled = !devices.some(d => d.device.heartbeat.fresh && d.device.heartbeat.status === "healthy");
+    $("finish").title = $("finish").disabled ? "Wait for a healthy reply from the thermometer." : "";
     for (const snapshot of devices) {
         const d = snapshot.device;
         const name = d.friendlyName || d.name || d.model;
@@ -176,7 +188,7 @@ async function scan() {
     $("results").replaceChildren();
     $("message").textContent = "Scanning nearby…";
     const result = await waitFor(await request("/api/v1/scans", "POST", {}));
-    if (!result.devices.length) return "Nothing found. Move closer and scan again.";
+    if (!result.devices.length) return "Nothing found. Check the adapter and scan again.";
     for (const d of result.devices) {
         const box = card($("results"), d.name || d.model);
         add(box, "p", d.model + " · " + d.discoveryId + (d.rssi == null ? "" : " · " + d.rssi + " dBm"));
@@ -249,19 +261,39 @@ $("add").onclick = () => show($("thermometers"));
 $("scan").onclick = () => run(scan);
 $("refresh").onclick = () => run(async () => { await refresh(); await settings(); });
 $("stream").onclick = () => run(() => request("/api/v1/events/stream"));
-$("lock").onclick = () => location.reload();
-window.addEventListener("pagehide", () => { token = ""; $("token").value = ""; });
+$("lock").onclick = async () => {
+    try {
+        if (session) await request("/admin/logout", "POST");
+    } finally {
+        session = token = "";
+        location.reload();
+    }
+};
+window.addEventListener("pagehide", () => { session = token = ""; $("token").value = ""; });
 window.addEventListener("pageshow", event => { if (event.persisted) location.reload(); });
 
 async function openConsole() {
-    token = $("token").value.trim();
+    const secret = $("token").value;
     $("token").value = "";
+    if (web) {
+        const result = await request("/admin/login", "POST",
+            {username: $("username").value.trim(), password: secret});
+        session = result.session;
+    } else token = secret.trim();
     await refresh();
     await settings();
     online = true;
+    show($("overview"));
     $("login").hidden = true;
     $("panel").hidden = false;
-    $("lock").hidden = mode !== "token";
+    $("lock").hidden = mode === "none";
+}
+if (web) {
+    $("userField").hidden = false;
+    $("tokenHelp").hidden = true;
+    $("secretLabel").textContent = "Console password";
+    $("token").autocomplete = "current-password";
+    $("token").maxLength = 128;
 }
 $("enter").onclick = () => run(openConsole);
 $("token").onkeydown = event => { if (event.key === "Enter") $("enter").click(); };

@@ -84,17 +84,16 @@ def test_dependency_install_defaults_to_no(tmp_path: Path, monkeypatch: Any) -> 
 
 @pytest.mark.parametrize("simulate", [False, True])
 @pytest.mark.parametrize("answer", ["", "y", "n"])
+@pytest.mark.parametrize("web", [False, True])
 def test_fresh_install_delegates_fixed_commands_and_warns_about_one_time_token(
-    tmp_path: Path, monkeypatch: Any, answer: str, simulate: bool
+    tmp_path: Path, monkeypatch: Any, answer: str, simulate: bool, web: bool
 ) -> None:
     deploy = tmp_path / "deploy"
     deploy.mkdir()
     script = deploy / "manage.sh"
     script.write_text("#!/bin/sh\n", encoding="utf-8")
-    terminal, output = _terminal([""])
-    monkeypatch.setattr(
-        "pitblu_core.install_cli.choose_mode", lambda terminal: "none" if answer == "n" else "token"
-    )
+    terminal, output = _terminal([answer, "y" if web else "", ""])
+    monkeypatch.setenv("SSH_CONNECTION", "10.1.2.4 2345 10.1.2.3 22")
     options: tuple[str, ...] = ("none",) if answer == "n" else ()
     if simulate:
         options = ("none" if answer == "n" else "token", "--simulate")
@@ -144,13 +143,22 @@ def test_fresh_install_delegates_fixed_commands_and_warns_about_one_time_token(
     assert main(["install", "--simulate"] if simulate else ["install"], source_root=tmp_path) == 0
     assert ("Synthetic readings" in output.getvalue()) is simulate
     assert sum(c[0] == "bluetoothctl" for c in runner.commands) == (0 if simulate else 2)
-    assert "http://127.0.0.1:8123/" in output.getvalue()
-    assert ("-L 127.0.0.1:8123:127.0.0.1:8123 USER@PI" in output.getvalue()) == (answer != "n")
-    assert ("Never forward" in output.getvalue()) == (answer == "n")
+    assert "PitBlu Core" in output.getvalue()
+    assert "setup code" not in output.getvalue()
+    assert "ssh -N" not in output.getvalue()
+    helper = (
+        "sudo",
+        "/opt/pitblu-core/current/venv/bin/python",
+        "-I",
+        "-m",
+        "pitblu_core.first_run",
+    )
     assert ports == [8123]
     assert commands == [
         ("sudo", "bash", str(script), "install", *options),
+        *([(*helper, "10.1.2.3")] if web else []),
         ("sudo", "systemctl", "enable", "--now", "pitblu-core.service"),
+        *([(*helper, "check")] if web else []),
     ]
     assert ("shown once" in output.getvalue()) == (answer != "n")
     assert ("secure password manager" in output.getvalue()) == (answer != "n")
@@ -212,8 +220,7 @@ def test_dependency_install_is_rechecked_before_deployment(
     deploy.mkdir()
     script = deploy / "manage.sh"
     script.write_text("#!/bin/sh\n", encoding="utf-8")
-    terminal, output = _terminal(["y", ""])
-    monkeypatch.setattr("pitblu_core.install_cli.choose_mode", lambda terminal: "token")
+    terminal, output = _terminal(["y", "", "n"])
     runner = FakeRunner(
         [
             *_dependency_responses(missing="bluez"),

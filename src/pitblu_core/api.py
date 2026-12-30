@@ -4,6 +4,7 @@ import asyncio
 import contextlib
 import os
 import re
+from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Annotated, Any, Literal
@@ -256,7 +257,11 @@ def create_app(
             or "x-pitblu-console" in request.headers
         )
         response: Response
-        if browser and not console.admitted(request, startup.server.port):
+        if request.scope.get("pitblu_web"):
+            response = await call_next(request)
+        elif browser and getattr(app.state, "web_enabled", False):
+            response = _error(request, "https_required", "use the HTTPS console", 403)
+        elif browser and not console.admitted(request, startup.server.port):
             response = _error(request, "local_only", "direct local browser required", 403)
         elif path in console.ASSETS:
             response = console.asset(path, startup.auth.mode)
@@ -313,7 +318,7 @@ def create_app(
         request: Request,
         authorization: Annotated[HTTPAuthorizationCredentials | None, Depends(credentials)],
     ) -> None:
-        if startup.auth.mode == "token":
+        if startup.auth.mode == "token" and not request.scope.get("pitblu_web"):
             if retry := authentication_limit.retry_after():
                 raise ThrottledError(retry)
             if authorization is None:
@@ -507,9 +512,16 @@ def create_app(
             async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
                 nonlocal sse_clients
                 try:
+                    if scope.get("pitblu_web"):
+                        self.body_iterator = probe()
                     await super().__call__(scope, receive, send)
                 finally:
                     sse_clients -= 1
+
+        async def probe() -> AsyncIterator[str]:
+            # The console only tests subscription. Never leave a web session streaming.
+            async with events.subscribe():
+                yield ": connected\n\n"
 
         return LimitedStream(
             events.stream(heartbeat=startup.polling.availability_heartbeat),
@@ -653,7 +665,12 @@ def run() -> None:
             proxy_headers=False,
             timeout_graceful_shutdown=15,
         )
-        GracefulServer(server_config, application.state.events).run()
+        server = GracefulServer(server_config, application.state.events)
+        if os.environ.get("PITBLU_MANAGED") == "true":
+            from pitblu_core.first_run import ACCOUNT
+
+            server.console_path = ACCOUNT
+        server.run()
     except Exception as exc:
         raise SystemExit(startup_message(exc)) from None
     finally:

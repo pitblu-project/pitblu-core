@@ -150,6 +150,9 @@ def test_native_install_upgrade_restore(tmp_path: Path, choice: tuple[str, ...])
             )
         )
         record = store.auth_record()
+    web = native.config.with_name("console.json")
+    web.write_text("protected-console-fixture")
+    web.chmod(0o640)
     native.run("backup")
     (backup,) = native.backups.iterdir()
     assert backup.stat().st_mode & 0o777 == 0o700
@@ -157,6 +160,9 @@ def test_native_install_upgrade_restore(tmp_path: Path, choice: tuple[str, ...])
     native.config.write_text("auth: {mode: none}\nserver: {bind: '::1', port: 8091}")
     native.run("upgrade")
     second = native.current.resolve(strict=True)
+    assert web.read_text() == "protected-console-fixture"
+    assert web.stat().st_mode & 0o777 == 0o640
+    assert (backup / "config/console.json").read_text() == web.read_text()
     assert first != second
     assert (second / "api-family").read_text().strip() == "6"
     with closing(AdministrativeStore(native.database)) as store:
@@ -244,3 +250,13 @@ def test_guided_upgrade_fails_before_stop(tmp_path: Path, bad: str) -> None:
     assert "invalid-private-value" not in native.run("guided-upgrade", success=False)
     assert native.calls.read_text() == before
     assert native.current.resolve() == release
+
+
+def test_refuse_orphan_console(tmp_path: Path) -> None:
+    native = Native(tmp_path)
+    native.config.parent.mkdir(parents=True, exist_ok=True)
+    existing = native.config.with_name("console.json")
+    existing.write_text("existing")
+    assert "Existing configuration" in native.run("install", "token", "--simulate", success=False)
+    assert existing.read_text() == "existing"
+    assert not native.current.exists()

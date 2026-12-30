@@ -8,16 +8,14 @@ MQTT publishing.
 It has no cooking workflow, alarms or temperature-history database. Those features belong in a
 separate application, such as [pitblu-app](https://github.com/pitblu-project/pitblu-app).
 
-**Administrator access uses a token by default.**  The current source also
-offers [local access without a token](docs/user-guide.md#administrator-access)
-on a trusted Pi.  Every local user and program then has administrator access.
-The published v1.3.0 installer still requires a token.
+**Install over SSH and open [PitBlu Core in your browser](docs/getting-started.md#browser-setup).**
+With the current source, you can enable HTTPS on a private address and choose
+a console username and password.  A headless Pi needs no desktop.  The
+published v1.3.0 archive does not include the console.
 
-For a fresh installation from source, use a browser on the Pi or
-[set up a headless Pi over SSH](docs/getting-started.md#browser-setup).
-The current source includes a [local administration console](docs/user-guide.md#local-console)
-at `http://127.0.0.1:8080/` on the Pi by default. The published v1.3.0
-archive does not include the console.
+The API uses a separate token by default.  [Local access without a token](docs/user-guide.md#administrator-access)
+gives every program on the Pi administrator access to the loopback API.
+The network console always requires a password.
 
 ## Start here
 

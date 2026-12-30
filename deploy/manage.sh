@@ -24,7 +24,7 @@ config_launcher=/usr/local/bin/pitblu-core-config
 for directory in "$app" "$app/releases" "$config" "$state" "$backups"; do
     [[ ! -L "$directory" ]] || fail "Refusing symlink directory: $directory"
 done
-for file in "$state/state.sqlite3" "$config/config.yaml" "$config/environment" "$unit"; do
+for file in "$state/state.sqlite3" "$config/config.yaml" "$config/environment" "$config/console.json" "$unit"; do
     [[ ! -L "$file" ]] || fail "Refusing symlink managed file: $file"
 done
 if [[ -e "$app/current" && ! -L "$app/current" ]]; then
@@ -134,7 +134,7 @@ if [[ "$action" == install ]]; then
         [[ ! -e /root/pitblu-core-initial-token && ! -L /root/pitblu-core-initial-token ]] || fail 'Secure the existing initial-token file before installing.'
     fi
     [[ "$mode" == token || "$mode" == none ]] || fail 'Choose token or none.'
-    [[ ! -e "$config/config.yaml" && ! -e "$config/environment" ]] || fail 'Existing configuration detected; inspect before installing.'
+    [[ ! -e "$config/config.yaml" && ! -e "$config/environment" && ! -e "$config/console.json" ]] || fail 'Existing configuration detected; inspect before installing.'
 else
     validate_release "$app/current" >/dev/null
 fi

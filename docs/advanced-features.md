@@ -30,13 +30,14 @@ to the internet.
 
 ## Local console transport
 
-The current source serves the sign-in shell and static assets on the numeric
-loopback address at the running port. Use a direct connection without a proxy.
-The shell contains no credentials. The page keeps a supplied bearer token in
-memory and sends it only on same-origin requests without redirects or cookies.
-For headless access to a TOKEN console, the [SSH tunnel](user-guide.md#local-console)
-carries the connection unchanged. The browser must use the exact numeric host
-and port so Host and Origin still match. Never forward a NONE console.
+The optional HTTPS listener serves the browser on one explicitly selected
+private IPv4 address and port (default 8443).  The installer creates one
+local account and a self-signed certificate.  See [browser setup](getting-started.md#browser-setup)
+for verification.  Only the sign-in page and its assets are public.
+`POST /admin/login` exchanges the console credentials for a temporary
+session key.  The browser sends it in a custom header and discards it on
+reload.  `POST /admin/logout` revokes it.  The HTTPS listener refuses API
+bearer credentials and exposes only the operations used by the console.
 
 The console uses `GET /admin/state` for service, radio and device snapshots
 and `GET /admin/settings` for running and saved intervals, listener details
@@ -48,12 +49,12 @@ link. A missing reply means unknown.
 `PATCH /admin/settings` requires If-Match and accepts only scan duration,
 probe interval and battery interval, excluding environment overrides.
 
-These internal routes and the console's scan, registration, connection,
-operation and event requests require a loopback peer, exact numeric Host and
-port, same-origin Fetch Metadata and a custom X-PitBlu-Console header.
-Writes also require an exact Origin. The console is the narrow exception
-to the browser restrictions below. It uses the existing authentication mode
-and limits. Other applications should continue to use the public REST API.
+The browser must use the exact numeric Host and port, same-origin Fetch
+Metadata and the X-PitBlu-Console header.  Writes require an exact Origin.
+The HTTPS listener accepts only private IPv4 peers.  Its stream test opens
+and closes a subscription without retaining a live feed.  The local browser
+on the API port is disabled while HTTPS is configured.  Applications should
+continue to use the separate REST API and SSE listener.
 
 ## REST authentication and API discovery
 

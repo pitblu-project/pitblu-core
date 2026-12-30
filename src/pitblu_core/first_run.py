@@ -1,147 +1,263 @@
-"""Short-lived installer dialogue. Runs before sudo and never opens the database."""
+"""Privileged, interactive setup and recovery of the HTTPS console."""
 
+import getpass
+import hashlib
+import hmac
+import json
+import os
+import re
 import secrets
-from http.server import BaseHTTPRequestHandler, HTTPServer
+import socket
+import ssl
+import subprocess
+import sys
+import tempfile
+import warnings
+from dataclasses import asdict, dataclass
+from http.client import HTTPSConnection
+from ipaddress import IPv4Address, IPv4Network
 from pathlib import Path
-from time import monotonic
-from urllib.parse import parse_qs
 
-from pitblu_core.api_client import ApiError
 from pitblu_core.terminal import Terminal
 
-PAGE = b"""<!doctype html><html lang="en-GB"><meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Set up PitBlu Core</title>
-<style>body{background:#f5f8fb;color:#172e48;font:17px/1.6 system-ui;
-max-width:32rem;margin:6vh auto;padding:1rem}input,button{font:inherit;padding:.5rem;
-max-width:90%}button{background:#064b98;color:white;border:0;border-radius:.5rem}</style>
-<img src="/logo" width="150" alt="PitBlu"><h1>Set up Core</h1>
-<form method="post" action="/" autocomplete="off">
-<label>One-time code from the installer<br>
-<input name="code" type="password" required maxlength="32" autocomplete="off"></label>
-<p><label><input type="radio" name="mode" required value="token"> TOKEN (recommended)</label>
-<br>Keep the administrator token shown in the terminal.</p>
-<p><label><input type="radio" name="mode" required value="none"> NONE (loopback only)</label>
-<br>Every local user and program gets administrator access. Use only on a private Pi.
-Never forward a NONE console.</p>
-<button>Continue installation</button></form></html>"""
+ACCOUNT = Path("/etc/pitblu-core/console.json")
+API_PORT = Path("/opt/pitblu-core/current/api-port")
+OPENSSL = "/usr/bin/openssl"
+NETWORKS = tuple(IPv4Network(n) for n in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"))
 
 
-def show_tunnel(terminal: Terminal, endpoint: str) -> None:
-    """Keep the browser's Host and Origin identical at both ends of SSH."""
-    terminal.write(
-        "From a trusted computer, use a second terminal. Replace USER@PI with your "
-        "usual SSH destination and use the same SSH options."
-    )
-    terminal.write(f"ssh -N -o ExitOnForwardFailure=yes -L {endpoint}:{endpoint} USER@PI")
-    terminal.write(
-        "Only open the address above once SSH connects. If forwarding fails, stop. "
-        "Press Ctrl+C in the second terminal when finished."
-    )
+def private(address: str) -> bool:
+    try:
+        ip = IPv4Address(address)
+    except ValueError:
+        return False
+    return any(ip in network for network in NETWORKS)
 
 
-def choose_mode(terminal: Terminal) -> str:
-    if not terminal.output_stream.isatty():
-        raise ApiError("Use a private interactive terminal for setup.")
-    code = secrets.token_urlsafe(24)
-    deadline = monotonic() + 600
-    selected = ""
-    attempts = 0
+def digest(password: str, salt: str) -> str:
+    return hashlib.scrypt(
+        password.encode(),
+        salt=bytes.fromhex(salt),
+        n=32768,
+        r=8,
+        p=3,
+        maxmem=64 * 1024**2,
+        dklen=32,
+    ).hex()
 
-    class Handler(BaseHTTPRequestHandler):
-        timeout = 3
 
-        def log_message(self, format: str, *args: object) -> None:
-            pass
+@dataclass(frozen=True, repr=False)
+class Account:
+    address: str
+    port: int
+    username: str
+    salt: str
+    verifier: str
+    certificate: str
+    key: str
 
-        def reply(self, status: int, body: bytes, mime: str = "text/plain") -> None:
-            self.send_response(status)
-            self.send_header("Content-Type", mime)
-            self.send_header("Cache-Control", "no-store")
-            self.send_header(
-                "Content-Security-Policy",
-                "default-src 'none'; img-src 'self'; style-src 'unsafe-inline'; "
-                "frame-ancestors 'none'; form-action 'self'; base-uri 'none'",
-            )
-            self.send_header("Cross-Origin-Opener-Policy", "same-origin")
-            self.send_header("X-Content-Type-Options", "nosniff")
-            self.end_headers()
-            self.wfile.write(body)
+    @property
+    def host(self) -> str:
+        return f"{self.address}:{self.port}"
 
-        def local(self) -> bool:
-            return (
-                self.client_address[0] == "127.0.0.1"
-                and self.headers.get_all("Host") == [host]
-                and not any(
-                    k in self.headers for k in ("Forwarded", "X-Forwarded-For", "X-Forwarded-Host")
-                )
-                and monotonic() < deadline
-            )
+    def verify(self, username: str, password: str) -> bool:
+        valid = hmac.compare_digest(digest(password, self.salt), self.verifier)
+        return valid and username == self.username
 
-        def do_GET(self) -> None:
-            if not self.local() or self.headers.get_all("Sec-Fetch-Site") not in (
-                None,
-                ["none"],
-                ["same-origin"],
-            ):
-                self.reply(403, b"Open the address directly.")
-            elif self.path == "/":
-                self.reply(200, PAGE, "text/html")
-            elif self.path == "/logo":
-                self.reply(
-                    200,
-                    (Path(__file__).parent / "web/pitblu-header-logo.png").read_bytes(),
-                    "image/png",
-                )
-            else:
-                self.reply(404, b"Unknown page")
+    def context(self) -> ssl.SSLContext:
+        context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        context.minimum_version = ssl.TLSVersion.TLSv1_2
+        with tempfile.TemporaryDirectory() as tmp:
+            pem = Path(tmp) / "identity.pem"
+            pem.write_text(self.key + self.certificate, encoding="ascii")
+            context.load_cert_chain(pem, password=b"")
+        return context
 
-        def do_POST(self) -> None:
-            nonlocal selected, attempts
-            size = self.headers.get("Content-Length", "")
+    @classmethod
+    def read(cls, path: Path) -> "Account":
+        info = path.lstat()
+        parent = path.parent.stat()
+        if (
+            parent.st_uid != 0
+            or parent.st_mode & 0o022
+            or path.parent.is_symlink()
+            or info.st_uid != 0
+            or info.st_gid != parent.st_gid
+            or info.st_mode & 0o137
+            or path.is_symlink()
+            or not path.is_file()
+        ):
+            raise ValueError("Unsafe console file")
+        account = cls(**json.loads(path.read_text(encoding="utf8")))
+        if (
+            not isinstance(account.address, str)
+            or not private(account.address)
+            or type(account.port) is not int
+            or not 1024 <= account.port <= 65535
+            or not re.fullmatch("[A-Za-z0-9._-]{1,64}", account.username)
+            or not re.fullmatch("[0-9a-f]{32}", account.salt)
+            or not re.fullmatch("[0-9a-f]{64}", account.verifier)
+            or not isinstance(account.key, str)
+            or not isinstance(account.certificate, str)
+        ):
+            raise ValueError("Invalid console endpoint")
+        return account
+
+
+def generate(address: str, port: int, username: str, password: str) -> Account:
+    if not private(address) or not 1024 <= port <= 65535:
+        raise ValueError("Select a private address and unprivileged port.")
+    salt = secrets.token_hex(16)
+    with tempfile.TemporaryDirectory() as tmp:
+        key = Path(tmp) / "key.pem"
+        cert = Path(tmp) / "cert.pem"
+        subprocess.run(
+            [
+                OPENSSL,
+                "req",
+                "-x509",
+                "-newkey",
+                "ec",
+                "-pkeyopt",
+                "ec_paramgen_curve:P-256",
+                "-nodes",
+                "-days",
+                "365",
+                "-sha256",
+                "-subj",
+                "/CN=PitBlu Core",
+                "-addext",
+                f"subjectAltName=IP:{address}",
+                "-addext",
+                "basicConstraints=critical,CA:FALSE",
+                "-addext",
+                "extendedKeyUsage=serverAuth",
+                "-keyout",
+                str(key),
+                "-out",
+                str(cert),
+            ],
+            check=True,
+            timeout=30,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+        )
+        account = Account(
+            address,
+            port,
+            username,
+            salt,
+            digest(password, salt),
+            cert.read_text("ascii"),
+            key.read_text("ascii"),
+        )
+        account.context()
+        return account
+
+
+def save(account: Account, path: Path, group: int) -> None:
+    if sys.platform == "win32":
+        raise OSError("Managed installation requires Linux")
+    # Publish the key, verifier and address as a single root-owned generation.
+    with tempfile.TemporaryDirectory(dir=path.parent) as tmp:
+        new = Path(tmp) / "account"
+        new.write_text(json.dumps(asdict(account)), encoding="utf8")
+        os.chown(new, 0, group)
+        new.chmod(0o640)
+        new.replace(path)
+
+
+def configure(terminal: Terminal, suggestion: str, api_port: int) -> Account:
+    if not terminal.interactive or not sys.stderr.isatty():
+        raise ValueError("Use a private terminal.")
+    while True:
+        address = terminal.ask(
+            "Pi private IPv4 address", default=suggestion if private(suggestion) else None
+        )
+        raw = terminal.ask("HTTPS console port", default="8443")
+        if private(address) and re.fullmatch("[0-9]{4,5}", raw) and 1024 <= int(raw) <= 65535:
+            port = int(raw)
+            if port != api_port:
+                try:
+                    with socket.socket() as probe:
+                        probe.bind((address, port))
+                    break
+                except OSError:
+                    pass
+        terminal.write(
+            "Use a private Pi address and a free port (1024-65535) separate from the API."
+        )
+    while True:
+        name = terminal.ask("Console username (letters, numbers, dot, dash or underscore)")
+        if re.fullmatch("[A-Za-z0-9._-]{1,64}", name):
+            break
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", getpass.GetPassWarning)
+        while True:
+            password = terminal.secret("New console password (15 to 128 characters)")
             if (
-                not self.local()
-                or self.path != "/"
-                or selected
-                or self.headers.get_all("Origin") != ["http://" + host]
-                or self.headers.get_all("Sec-Fetch-Site") != ["same-origin"]
-                or self.headers.get_all("Content-Type") != ["application/x-www-form-urlencoded"]
-                or "Transfer-Encoding" in self.headers
-                or self.headers.get_all("Content-Length") != [size]
-                or not size.isascii()
-                or not size.isdecimal()
-                or len(size) > 3
-                or int(size) > 128
+                len(password.strip()) >= 15
+                and len(password) <= 128
+                and password == terminal.secret("Repeat password")
             ):
-                self.reply(403, b"Use the installer page.")
-                return
-            attempts += 1
-            raw = self.rfile.read(int(size))
-            try:
-                fields = parse_qs(raw.decode("ascii"), strict_parsing=True, max_num_fields=2)
-            except ValueError:
-                fields = {}
-            if (
-                len(raw) != int(size)
-                or fields.get("mode") not in (["token"], ["none"])
-                or not secrets.compare_digest(fields.get("code", [""])[0].encode(), code.encode())
-                or monotonic() >= deadline
-            ):
-                self.reply(403, b"Invalid or expired code. Check the installer.")
-                return
-            selected = fields["mode"][0]
-            self.reply(200, b"Return to the installer to finish. Close this tab.")
+                return generate(address, port, name, password)
+            terminal.write("Check the password length and make sure both entries match.")
 
-    with HTTPServer(("127.0.0.1", 0), Handler) as server:
-        host = f"127.0.0.1:{server.server_port}"
-        terminal.write(f"Setup address: http://{host}/")
-        terminal.write(f"One-time setup code (10 minutes): {code}")
-        terminal.write("On the Pi, open the address directly. For headless setup choose TOKEN.")
-        show_tunnel(terminal, host)
-        server.timeout = 1
-        while not selected and attempts < 5 and monotonic() < deadline:
-            server.handle_request()
-    if not selected:
-        raise ApiError("Setup expired or too many attempts. Run install again.")
-    terminal.write("Close the setup tab and stop any setup tunnel now.")
-    return selected
+
+def describe(account: Account, terminal: Terminal) -> None:
+    fingerprint = hashlib.sha256(ssl.PEM_cert_to_DER_cert(account.certificate)).hexdigest().upper()
+    terminal.write(f"Console address  https://{account.host}/")
+    terminal.write(
+        "Compare the browser certificate SHA-256 fingerprint before sign-in. Stop if different."
+    )
+    terminal.write(":".join(fingerprint[i : i + 2] for i in range(0, len(fingerprint), 2)))
+
+
+def check(account: Account) -> None:
+    # Trust this exact local certificate, never an arbitrary service on the selected port.
+    context = ssl.create_default_context(cadata=account.certificate)
+    connection = HTTPSConnection(account.address, account.port, context=context, timeout=5)
+    try:
+        connection.request("GET", "/")
+        response = connection.getresponse()
+        if response.status != 200 or b'data-mode="password"' not in response.read(32768):
+            raise ValueError("Console not ready")
+    finally:
+        connection.close()
+
+
+def main() -> int:
+    if sys.platform == "win32":
+        return 1
+    import grp
+
+    terminal = Terminal()
+    if os.geteuid() != 0 or not terminal.interactive:
+        return 1
+    if sys.argv[1:] in (["show"], ["check"]):
+        current = Account.read(ACCOUNT)
+        if sys.argv[1:] == ["check"]:
+            check(current)
+        describe(current, terminal)
+        return 0
+    if ACCOUNT.exists() and not terminal.confirm(
+        "Replace console credentials and certificate on restart?"
+    ):
+        return 1
+    terminal.heading("PitBlu Core console")
+    terminal.write("Use a new password.  Keep it separate from your Pi password and API token.")
+    port = int(API_PORT.read_text().strip())
+    account = configure(terminal, sys.argv[1] if len(sys.argv) == 2 else "", port)
+    save(account, ACCOUNT, grp.getgrnam("pitblu-core").gr_gid)
+    if len(sys.argv) == 1:
+        describe(account, terminal)
+    return 0
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except (Exception, KeyboardInterrupt):
+        sys.exit(
+            "Console setup stopped. Check the address, OpenSSL and terminal. See the User Guide."
+        )

@@ -9,8 +9,9 @@
 <main>
 <div id="login" hidden>
 <img src="/pitblu-logo.png" width="82" alt="PitBlu"><h1>Open PitBlu Core</h1>
-<p>Use your administrator token on this trusted computer. Reload to clear access.</p>
-<label>Administrator token <input type="password" id="token" autocomplete="off"></label>
+<label id="userField" hidden>Administrator username <input id="username" autocomplete="username" maxlength="64"></label>
+<p id="tokenHelp">Use your administrator token on this trusted computer. Reload to clear access.</p>
+<label><span id="secretLabel">Administrator token</span> <input type="password" id="token" autocomplete="off"></label>
 <button id="enter">Sign in</button>
 </div>
 <p id="message" role="status"></p>
@@ -45,14 +46,15 @@
 </svg><figcaption>Weber iGrill</figcaption></figure>
 </div>
 <article id="network"></article>
+<article id="welcome" hidden><h2>Set up your thermometer</h2><p id="access"></p><p>Choose Add thermometer.  Select a device, give it a name if you wish and connect.  Check its first reply before finishing.</p></article>
 <div id="summary" class="grid"></div>
 <button id="refresh">Test connection</button> <button id="add">Add thermometer</button>
 </section>
 <section id="thermometers" hidden>
 <h1>Thermometers</h1>
-<p>Switch on your iGrill and close other Bluetooth apps. Disconnect the active thermometer before scanning or switching. Only one can be active.</p>
+<p id="adapterHelp">Switch on your iGrill and close other Bluetooth apps. Disconnect the active thermometer before scanning or switching. Only one can be active.</p><p id="simHelp" hidden>All readings are synthetic.  Select Simulated iGrill V202.  Only one thermometer can be active.</p>
 <button id="scan">Scan nearby</button>
-<button id="finish">Finish and check overview</button><div id="results"></div><div id="devices"></div>
+<button id="finish" disabled>Finish and check overview</button><div id="results"></div><div id="devices"></div>
 </section>
 <section id="settings" hidden>
 <h1>Settings</h1>

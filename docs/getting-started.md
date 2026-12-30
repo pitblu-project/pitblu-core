@@ -100,55 +100,46 @@ not overwrite an existing installation; use **upgrade** for that.
 
 ### Browser setup
 
-The published v1.3.0 archive always uses a token. For a fresh installation
-from current source, keep the installer terminal private and open.
+Use the current source for this option.  Run the installer in a private SSH
+session from a trusted computer on your home network.  You need a modern
+browser on that computer.  Raspberry Pi OS Lite needs no desktop.
 
-On a Pi with a desktop, open the printed setup address directly. On Raspberry
-Pi OS Lite, use a trusted computer with an existing SSH connection to the Pi.
-You can leave the Pi without a screen, keyboard or desktop.
+1. Keep token protection for the local API.  The API token is for
+   integrations and local tools.
+2. Answer **Yes** to enable HTTPS sign-in.  Enter your Pi account password
+   when sudo asks.  Save the API token shown once in a password manager.
+   Check the suggested private IPv4 address matches the Pi
+   you connected to.  If there is no suggestion, use its home network address.
+   Accept port `8443` unless it is already in use.
+3. Choose an administrator username and enter a new console password twice.
+   Use at least 15 characters.  Nothing appears as you type the password.
+4. Answer **Yes** to enable and start Core.  Once the checks pass, open the
+   **Console address** printed in the terminal on your computer.
+5. Core creates its own certificate.  At the browser warning, view the
+   certificate details and compare **every pair** of the SHA-256 fingerprint
+   with the one in your SSH terminal.  Only allow this specific certificate
+   for this address if they match.  If you cannot check it, the fingerprint
+   differs or the certificate has expired, stop.  See [console recovery](user-guide.md#console-recovery).
+6. Sign in with your new console username and password.  Choose **Add thermometer**.
+   You can leave integrations until later.
 
-1. If using SSH, open a second terminal on your computer. Copy the installer's
-   SSH command. Replace `USER@PI` with your usual login and host or SSH alias.
-   Include any usual key or port options before the destination. For example,
-   **only if the installer shows port 49152**, use
-
-   ```bash
-   ssh -N -o ExitOnForwardFailure=yes -L 127.0.0.1:49152:127.0.0.1:49152 USER@PI
-   ```
-
-   Check the host identity. SSH normally stays silent after connecting. Keep
-   it running. If SSH fails or the port is busy, do not enter any credentials.
-   Close any previous tunnel you own. If necessary, cancel the installer at
-   the unanswered setup prompt and start it again for a new port and code.
-2. Open the exact printed `http://127.0.0.1` address including its port in a
-   modern browser. Enter the one-time code within ten minutes. After expiry
-   or five failed attempts, close the tunnel and restart the setup command.
-3. Choose **TOKEN** for headless access. **NONE** gives every local program
-   full control. Only use it on a private Pi with local access.
-4. Choose **Continue installation**. Close the tab and press Ctrl+C in the
-   tunnel terminal. Return to the installer. Save the administrator token
-   shown once in a password manager. The setup code cannot sign you in.
-
-Answer **Yes** to **Enable and start pitblu-core now?** to run the service now
-and after a reboot. The local API, which is how software talks to the gateway,
-listens at `127.0.0.1:8080` by default. It stays on loopback.
-For headless access, use the new [console tunnel](user-guide.md#local-console)
-printed after the checks, then open the console address on your computer.
-Post-install checks should show the service active, the installed version and a
-healthy local API.
+Keep the Pi address stable with a router reservation where possible.  Do not
+forward the console port on your router.  The separate API stays on the Pi
+at `127.0.0.1:8080` by default.
 
 ## Register and connect the iGrill
 
-Turn on the iGrill and insert a probe. Close the Weber phone app and any other
-software that might connect to it. Keep the Pi away from heat and weather while
-maintaining a dependable Bluetooth signal.
+For a simulator installation, check that Overview says **simulated**.  Select
+**Scan nearby** and choose only **Simulated iGrill V202**.  All readings are
+synthetic.
 
-With the current source, open
-`http://127.0.0.1:8080/` using the configured port. Enter the administrator
-token if requested. Choose **Add thermometer**, **Scan nearby**, then
-**Connect** beside your iGrill. A name is optional. Check for healthy
-communication, then check each probe. See [Local console](user-guide.md#local-console).
-This option is unavailable in the published v1.3.0 archive.
+For a physical installation, turn on the iGrill and close competing Bluetooth
+apps.  Keep the Pi away from heat and weather within Bluetooth range.
+Choose **Scan nearby**.
+
+Give the thermometer a name if you wish and choose **Connect**.  Check the
+last reply, battery and probes.  A connected thermometer can have no probes
+fitted.  Once communication is healthy, choose **Finish and check overview**.
 
 To register from a terminal after installation, run:
 
