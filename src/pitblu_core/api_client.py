@@ -20,6 +20,7 @@ class ApiResponse:
     status: int
     data: Any
     etag: str | None = None
+    auth_mode: str = "token"
 
 
 class ApiError(RuntimeError):
@@ -31,6 +32,19 @@ class ApiError(RuntimeError):
         self.code = code
 
 
+def administrator_mode(health: ApiResponse) -> str:
+    """Only explicit, successful local discovery can suppress a credential prompt."""
+    if (
+        health.status != 200
+        or not isinstance(health.data, dict)
+        or health.data.get("status") != "ok"
+    ):
+        raise ApiError("Invalid service health response")
+    if health.auth_mode not in ("token", "none"):
+        raise ApiError("Invalid administrator authentication mode")
+    return health.auth_mode
+
+
 class _RejectRedirects(HTTPRedirectHandler):
     def redirect_request(
         self, req: Request, fp: Any, code: int, msg: str, headers: Message, newurl: str
@@ -39,12 +53,13 @@ class _RejectRedirects(HTTPRedirectHandler):
 
 
 class ApiClient:
-    """Call only the service bound to this machine's IPv4 loopback interface."""
+    """Call only the service bound to this machine's loopback interface."""
 
     def __init__(
         self,
         *,
         port: int = 8080,
+        ipv6: bool = False,
         token: str | None = None,
         timeout: float = 10.0,
         opener: Callable[..., Any] | None = None,
@@ -52,7 +67,8 @@ class ApiClient:
     ) -> None:
         if not 1 <= port <= 65535:
             raise ValueError("port must be between 1 and 65535")
-        self._base_url = f"http://127.0.0.1:{port}"
+        host = "[::1]" if ipv6 else "127.0.0.1"
+        self._base_url = f"http://{host}:{port}"
         self._token = token
         self._timeout = timeout
         self._opener = (
@@ -85,7 +101,14 @@ class ApiClient:
             with self._opener(request, timeout=self._timeout) as response:
                 raw = response.read()
                 data: Any = json.loads(raw) if raw else None
-                return ApiResponse(response.status, data, response.headers.get("ETag"))
+                return ApiResponse(
+                    response.status,
+                    data,
+                    response.headers.get("ETag"),
+                    response.headers.get("X-PitBlu-Auth-Mode", "token"),
+                )
+        except ValueError:
+            raise ApiError("Invalid response from the local service") from None
         except HTTPError as exc:
             with exc:
                 if 300 <= exc.code < 400:

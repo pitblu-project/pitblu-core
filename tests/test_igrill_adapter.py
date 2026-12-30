@@ -13,6 +13,7 @@ from pitblu_core.adapters.base import (
 )
 from pitblu_core.adapters.igrill_v202 import BleakIGrillV202Adapter, _bounded
 from pitblu_core.api import create_app
+from pitblu_core.auth import AdministratorTokens
 from pitblu_core.events import EventBus, EventType
 from pitblu_core.models import DiscoveredDevice, TelemetrySource, utc_now
 from pitblu_core.protocol import (
@@ -283,7 +284,10 @@ def test_invalid_v202_measurements_are_unavailable_in_rest_and_events() -> None:
     subject._client_factory = InvalidProbeClient
     store = AdministrativeStore()
     try:
-        with TestClient(create_app(adapter=subject, store=store)) as api:
+        token = AdministratorTokens(store).bootstrap()
+        with TestClient(
+            create_app(adapter=subject, store=store), headers={"Authorization": "Bearer " + token}
+        ) as api:
             scan = api.post("/api/v1/scans", json={}).json()
             for _ in range(50):
                 result = api.get(f"/api/v1/scans/{scan['operationId']}").json()

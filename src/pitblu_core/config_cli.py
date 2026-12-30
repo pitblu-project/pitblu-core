@@ -5,9 +5,10 @@ from __future__ import annotations
 import argparse
 from collections.abc import Callable, Sequence
 from datetime import UTC, datetime
+from functools import partial
 from typing import Any
 
-from pitblu_core.api_client import ApiClient, ApiError
+from pitblu_core.api_client import ApiClient, ApiError, ApiResponse, administrator_mode
 from pitblu_core.system_checks import CommandRunner, platform_checks, service_checks
 from pitblu_core.terminal import CheckResult, ResultLevel, Terminal, safe_text
 
@@ -46,21 +47,10 @@ class ConfigApplication:
             results.append(CheckResult(ResultLevel.FAIL, "Local API", str(exc)))
             return self._finish(results)
 
-        if not self.terminal.interactive:
-            results.append(
-                CheckResult(
-                    ResultLevel.FAIL,
-                    "Authentication",
-                    "run this command in a terminal so the token can be entered securely",
-                )
-            )
+        client = self._authenticated_client(port, health)
+        if client is None:
+            results.append(CheckResult(ResultLevel.FAIL, "Authentication", "check failed"))
             return self._finish(results)
-
-        token = self.terminal.secret("Administrator token")
-        if not token:
-            results.append(CheckResult(ResultLevel.FAIL, "Authentication", "no token supplied"))
-            return self._finish(results)
-        client = self._client_factory(port=port, token=token)
         try:
             try:
                 ready = client.get("/ready")
@@ -84,8 +74,6 @@ class ConfigApplication:
         except ApiError as exc:
             name = "Authentication" if exc.status == 401 else "Authenticated API"
             results.append(CheckResult(ResultLevel.FAIL, name, str(exc)))
-        finally:
-            token = ""
         return self._finish(results)
 
     def show(self, *, port: int) -> int:
@@ -235,7 +223,10 @@ class ConfigApplication:
                 "Listen beyond this Raspberry Pi?",
                 default=values.get("server.bind") == "0.0.0.0",
             )
-            bind = "0.0.0.0" if expose else "127.0.0.1"
+            local = "::1" if values.get("server.bind") == "::1" else "127.0.0.1"
+            bind = "0.0.0.0" if expose else local
+            if expose and values.get("auth.mode") == "none":
+                raise ApiError("Enable token mode in local YAML before network access")
             if expose:
                 self.terminal.write(
                     "WARNING: this exposes the API to the local network; token authentication "
@@ -258,11 +249,12 @@ class ConfigApplication:
                     "server.bind": bind,
                     "server.port": new_port,
                     "server.cors_origins": origins,
-                    "auth.mode": "token",
                 },
             )
             self.terminal.result(
-                CheckResult(ResultLevel.PASS, "API", "configuration saved; authentication enabled")
+                CheckResult(
+                    ResultLevel.PASS, "API", "configuration saved; authentication unchanged"
+                )
             )
             if new_port != port:
                 self.terminal.write(
@@ -323,7 +315,20 @@ class ConfigApplication:
             ]
             handlers[selected]()
 
-    def _authenticated_client(self, port: int) -> ApiClient | None:
+    def _authenticated_client(
+        self, port: int, health: ApiResponse | None = None
+    ) -> ApiClient | None:
+        client = self._client_factory(port=port)
+        try:
+            if health is None:
+                health = client.get("/health", authenticated=False)
+            mode = administrator_mode(health)
+        except ApiError as exc:
+            self.terminal.result(CheckResult(ResultLevel.FAIL, "Local API", str(exc)))
+            return None
+        self.terminal.write(f"Administrator authentication: {mode.upper()}")
+        if mode == "none":
+            return client
         if not self.terminal.interactive:
             self.terminal.result(
                 CheckResult(
@@ -698,6 +703,7 @@ class ConfigApplication:
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="pitblu-core-config")
     parser.add_argument("--port", type=int, default=8080, help="local API port (default: 8080)")
+    parser.add_argument("--ipv6", action="store_true", help="use IPv6 loopback")
     subcommands = parser.add_subparsers(dest="command")
     subcommands.add_parser("check", aliases=["doctor"], help="run support and diagnostics checks")
     subcommands.add_parser("show", help="show the effective non-secret configuration")
@@ -715,7 +721,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main(arguments: Sequence[str] | None = None) -> int:
     args = build_parser().parse_args(arguments)
-    application = ConfigApplication()
+    application = ConfigApplication(client_factory=partial(ApiClient, ipv6=args.ipv6))
     try:
         if args.command is None:
             return application.menu(port=args.port)

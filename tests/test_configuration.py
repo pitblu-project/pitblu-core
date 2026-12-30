@@ -31,13 +31,15 @@ def test_configuration_layers_and_metadata(tmp_path: Path) -> None:
     store.close()
 
 
-def test_configuration_validation_is_whole_and_secure() -> None:
+def test_configuration_validation_is_whole_and_secure(tmp_path: Path) -> None:
     store = AdministrativeStore()
-    manager = ConfigurationManager(store, environ={})
+    path = tmp_path / "config.yaml"
+    path.write_text("auth: {mode: none}")
+    manager = ConfigurationManager(store, yaml_path=path, environ={})
     with pytest.raises(ValidationError, match="token authentication"):
         manager.validate_patch({"server.bind": "0.0.0.0"})
-    accepted = manager.validate_patch(
-        {"server.bind": "0.0.0.0", "auth.mode": "token", "server.port": 8081}
+    accepted = ConfigurationManager(store, environ={}).validate_patch(
+        {"server.bind": "0.0.0.0", "server.port": 8081}
     )
     assert accepted.server.port == 8081
     with pytest.raises(ValueError, match="unknown"):

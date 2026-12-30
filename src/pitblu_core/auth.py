@@ -22,6 +22,10 @@ class TokenStatus:
     changed_at: str | None
 
 
+class CredentialError(ValueError):
+    pass
+
+
 class AdministratorTokens:
     def __init__(self, store: AdministrativeStore) -> None:
         self._store = store
@@ -29,6 +33,11 @@ class AdministratorTokens:
     def status(self) -> TokenStatus:
         record = self._store.auth_record()
         return TokenStatus(record is not None, None if record is None else record[2])
+
+    def require_configured(self) -> None:
+        record = self._store.auth_record()
+        if record is None or len(record[0]) != 16 or len(record[1]) != 32:
+            raise CredentialError("bootstrap or recover an administrator token before startup")
 
     def bootstrap(self) -> str:
         if self._store.auth_record() is not None:

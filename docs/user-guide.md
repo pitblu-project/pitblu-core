@@ -14,7 +14,7 @@ apps. Keep the Pi powered and in Bluetooth range. Then run:
 pitblu-core-config check
 ```
 
-Enter the administrator token at the hidden prompt. The report checks the
+Enter the administrator token if prompted.  The report checks the
 service, local API, registered thermometer, communication, fresh probe-response count,
 battery and optional MQTT connection. Run it again for an updated snapshot;
 printed results do not update themselves. The count includes valid replies from
@@ -61,7 +61,7 @@ Open the menu with `pitblu-core-config`, or run a focused command:
 | `pitblu-core-config api` | Configure the listening address, port and allowed browser origins. |
 | `pitblu-core-config restart` | Confirm a service restart and check local API health. |
 
-The tool connects only to the Pi's own `127.0.0.1` address. It does not accept a
+The tool uses `127.0.0.1` or, with `--ipv6`, `::1`.  It does not accept a
 remote host or token on the command line. Tokens and MQTT passwords use hidden
 terminal prompts. To use a different API port, put the option **before** the
 subcommand:
@@ -167,10 +167,63 @@ Do not run `pitblu-ble-proof`, `pitblu-v202-check` or another API process agains
 the same thermometer while the service owns it. Avoid resetting Bluetooth,
 removing pairing, deleting state or repeatedly restarting as a first response.
 If the service reaches its restart limit, diagnose and fix the cause before
-resetting the limit. If the token is lost, arrange controlled local recovery;
-there is no command to display it again or supported lost-token reset. A protected
-backup and its known token may allow [rollback](#roll-back), replacing later state.
-Do not delete the database to reset authentication.
+resetting the limit.  For a lost token, follow [administrator recovery](#administrator-access).
+Never delete the database to reset authentication.
+
+## Administrator access
+
+The following options require the newer source.  The published v1.3.0 managed
+service requires a token.  Upgrade with the existing token before changing mode.
+
+**Before upgrading a custom installation**, back up the configuration and
+check your current token.  If the YAML contains `mode: disabled`, change it
+to `mode: token` before upgrading.  Remove obsolete environment overrides.
+The service rejects `disabled` even if another setting forces token mode.
+It never converts `disabled` to `none`.
+
+1. [Back up](#back-up).  Run `pitblu-core-config show` and check the bind address
+   and port.  Before switching to local access, use `pitblu-core-config api` to
+   turn off network listening.  Saved settings override YAML for the listener.
+2. Stop the service with `sudo systemctl stop pitblu-core`.  Use
+   `sudoedit /etc/pitblu-core/config.yaml` and edit the existing sections.
+   Keep other settings.  Use these settings for token protection.
+
+```yaml
+server:
+  bind: 127.0.0.1
+  port: 8080
+auth:
+  mode: token
+```
+
+3. For local access without a token, replace `mode: token` with `mode: none`.
+   Only `127.0.0.1` and `"::1"` work.  Every local user and program can now
+   administer the gateway.  Never forward the port.  No token is created or
+   removed.  Check `/etc/pitblu-core/environment` for conflicting overrides.
+   `PITBLU_AUTH__MODE=token` forces token mode.  Other environment modes fail.
+4. To restore protection, set `mode: token`.  Reuse your previous token.  If
+   you never had one, run the following in a private terminal while stopped.
+   Bootstrap leaves existing credentials unchanged.  For a lost token only,
+   substitute `recover` for `bootstrap` to replace it and update all clients.
+
+```bash
+sudo -u pitblu-core /opt/pitblu-core/current/venv/bin/pitblu-state bootstrap /var/lib/pitblu-core/state.sqlite3
+```
+
+5. Save any new token securely.  Run `sudo systemctl restart pitblu-core`,
+   then `pitblu-core-config check`.  Look for **TOKEN** or **NONE**.  For IPv6
+   use `pitblu-core-config --ipv6 check`.  A failed start or 401 never selects
+   local access.  Check the file, overrides and credentials before retrying.
+   A 403 in local mode means the client, Host or browser headers were refused.
+
+For unattended fresh installation from reviewed source, `sudo bash deploy/manage.sh install`
+defaults to token mode.  Without a terminal on standard output, the installer
+writes the token once to `/root/pitblu-core-initial-token` with owner-only access.
+Move it to a password manager and remove the file before taking a system image.
+To skip token creation, run `sudo bash deploy/manage.sh install none` instead.  Start with
+`sudo systemctl enable --now pitblu-core`.  Upgrade preserves the selected mode.
+For rollback, restore the matching pre-upgrade backup, including YAML and state.
+Older binaries reject `none`.  Never point them at the newer configuration.
 
 ## Managed files
 
@@ -187,7 +240,7 @@ routine changes; the paths are useful when backing up or arranging recovery.
 | `/etc/systemd/system/pitblu-core.service` | Service definition. |
 | `/var/backups/pitblu-core` | Protected application backups. |
 
-Saved API settings take priority over startup YAML and environment values. Do
+Except for administrator mode, saved API settings take priority over startup YAML and environment values.  Do
 not edit or copy the live database by hand; use the supported backup command.
 
 ## Back up

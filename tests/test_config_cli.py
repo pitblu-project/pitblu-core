@@ -9,6 +9,7 @@ from fastapi.testclient import TestClient
 from pitblu_core.adapters.simulated import SimulatedIGrillAdapter
 from pitblu_core.api import create_app
 from pitblu_core.api_client import ApiError, ApiResponse
+from pitblu_core.auth import AdministratorTokens
 from pitblu_core.config_cli import ConfigApplication, build_parser
 from pitblu_core.configuration import ConfigurationManager
 from pitblu_core.storage import AdministrativeStore
@@ -36,6 +37,7 @@ class FakeRunner:
 class FakeClient:
     def __init__(self, responses: dict[str, Any]) -> None:
         self.responses = responses
+        self.responses.setdefault("/health", {"status": "ok"})
 
     def get(self, path: str, *, authenticated: bool = True) -> ApiResponse:
         value = self.responses[path]
@@ -324,6 +326,8 @@ def test_show_prints_secret_status_not_value() -> None:
     original_get = client.get
 
     def config_get(path: str, *, authenticated: bool = True) -> ApiResponse:
+        if path == "/health":
+            return ApiResponse(200, {"status": "ok"})
         return ApiResponse(200, data, '"4"') if path == "/api/v1/config" else original_get(path)
 
     client.get = config_get  # type: ignore[method-assign]
@@ -338,6 +342,8 @@ def test_mqtt_validates_then_saves_and_keeps_password_hidden() -> None:
     client = RecordingClient({})
 
     def config_get(_path: str, *, authenticated: bool = True) -> ApiResponse:
+        if _path == "/health":
+            return ApiResponse(200, {"status": "ok"})
         return _config_response()
 
     client.get = config_get  # type: ignore[method-assign,assignment]
@@ -360,9 +366,10 @@ def test_mqtt_validates_then_saves_and_keeps_password_hidden() -> None:
 def test_mqtt_cli_uses_canonical_boolean_and_numeric_defaults_from_api() -> None:
     store = AdministrativeStore()
     configuration = ConfigurationManager(store, environ={})
+    token = AdministratorTokens(store).bootstrap()
     service = create_app(adapter=SimulatedIGrillAdapter(), store=store, configuration=configuration)
     try:
-        with TestClient(service) as api:
+        with TestClient(service, headers={"Authorization": "Bearer " + token}) as api:
             path = "/api/v1/config"
             update = api.patch(
                 path,
@@ -377,7 +384,7 @@ def test_mqtt_cli_uses_canonical_boolean_and_numeric_defaults_from_api() -> None
                 def get(self, path: str, *, authenticated: bool = True) -> ApiResponse:
                     response = api.get(path)
                     return ApiResponse(
-                        response.status_code, response.json(), response.headers["etag"]
+                        response.status_code, response.json(), response.headers.get("etag")
                     )
 
             client = ConfigClient({})
@@ -437,6 +444,8 @@ def test_api_configuration_stays_loopback_and_uses_etag() -> None:
     client = RecordingClient({})
 
     def config_get(_path: str, *, authenticated: bool = True) -> ApiResponse:
+        if _path == "/health":
+            return ApiResponse(200, {"status": "ok"})
         return _config_response()
 
     client.get = config_get  # type: ignore[method-assign,assignment]
@@ -452,19 +461,20 @@ def test_api_configuration_stays_loopback_and_uses_etag() -> None:
                 "server.bind": "127.0.0.1",
                 "server.port": 8080,
                 "server.cors_origins": [],
-                "auth.mode": "token",
             }
         },
         None,
     )
     assert client.calls[1][3] == '"4"'
-    assert "authentication enabled" in output.getvalue()
+    assert "authentication unchanged" in output.getvalue()
 
 
 def test_api_network_exposure_requires_second_confirmation() -> None:
     client = RecordingClient({})
 
     def config_get(_path: str, *, authenticated: bool = True) -> ApiResponse:
+        if _path == "/health":
+            return ApiResponse(200, {"status": "ok"})
         return _config_response()
 
     client.get = config_get  # type: ignore[method-assign,assignment]
@@ -480,6 +490,8 @@ def test_mqtt_disable_can_remove_saved_password() -> None:
     client = RecordingClient({})
 
     def config_get(_path: str, *, authenticated: bool = True) -> ApiResponse:
+        if _path == "/health":
+            return ApiResponse(200, {"status": "ok"})
         return _config_response()
 
     client.get = config_get  # type: ignore[method-assign,assignment]
@@ -616,3 +628,34 @@ def test_existing_igrill_connect_action_waits_for_completion() -> None:
     assert app.igrill(port=8080) == 0
     assert ("WAIT", "connect-1", None, None) in client.calls
     assert "PASS  iGrill: connect" in output.getvalue()
+
+
+def test_none_system_check_never_prompts(monkeypatch: Any) -> None:
+    monkeypatch.setattr("pitblu_core.config_cli.platform_checks", lambda: [])
+
+    class LocalClient(FakeClient):
+        def get(self, path: str, *, authenticated: bool = True) -> ApiResponse:
+            if path == "/health":
+                return ApiResponse(200, {"status": "ok"}, auth_mode="none")
+            return super().get(path, authenticated=authenticated)
+
+    client = LocalClient(
+        {
+            "/ready": {"status": "ready"},
+            "/api/v1/status": {"status": "ok", "mqtt": {"state": "disabled"}},
+            "/api/v1/devices": [],
+        }
+    )
+    output = TtyBuffer()
+
+    def forbidden(prompt: str) -> str:
+        raise AssertionError("unexpected credential request")
+
+    app = ConfigApplication(
+        terminal=Terminal(input_stream=output, output_stream=output, secret_fn=forbidden),
+        client_factory=lambda **kwargs: client,  # type: ignore[arg-type]
+        runner=FakeRunner(),  # type: ignore[arg-type]
+    )
+    assert app.check(port=8080) == 0
+    assert "NONE" in output.getvalue()
+    assert "Readiness" in output.getvalue()

@@ -10,6 +10,11 @@ workflow, alarms or temperature-history database. Those features belong in a
 separate application, such as [pitblu-app](https://github.com/pitblu-project/pitblu-app).
 Only one thermometer can be connected at a time.
 
+**Administrator access uses a token by default.**  The current source also
+offers [local access without a token](docs/user-guide.md#administrator-access)
+on a trusted Pi.  Every local user and program then has administrator access.
+The published v1.3.0 installer still requires a token.
+
 ## Start here
 
 | Your task | Guide |
